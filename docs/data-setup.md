@@ -149,7 +149,8 @@ image c8g/c8g64 normally pull cannot be built.
 
 ## 2. Benchmark FASTQs
 
-The four production samples in `config/samples.yaml`:
+Four of the production samples in `config/samples.yaml`, plus the three opt-in
+nested WGS subsets:
 
 | Sample              | Source                                                       | Pairs |
 | ------------------- | ------------------------------------------------------------ | ----- |
@@ -157,6 +158,9 @@ The four production samples in `config/samples.yaml`:
 | `wes-5M`            | 1000 Genomes WES HG00100 (downsampled)                       | 5M    |
 | `panel-agilent-qxt-5M` | Agilent SureSelect QXT hereditary-cancer panel — SRR15497869 (PRJNA755485), human germline, public | 5M |
 | `meth-twist-emseq-trim-5M` | Twist EM-seq dataset, provided by Twist; 7 bp 5' trim | 5M |
+| `wgs-10M`           | 1000 Genomes WGS HG00096 (nested superset of `wgs-5M`; `sweep: false`) | 10M |
+| `wgs-20M`           | 1000 Genomes WGS HG00096 (nested superset of `wgs-10M`; `sweep: false`) | 20M |
+| `wgs-40M`           | 1000 Genomes WGS HG00096 (nested superset of `wgs-20M`; `sweep: false`) | 40M |
 
 The two smoke samples (`smoke-1M` and `smoke-meth-trim`) are heavy downsamples
 of the panel-agilent-qxt and twist-emseq sources respectively.
@@ -198,22 +202,76 @@ mkdir -p ~/data-stage && cd ~/data-stage
 curl -O https://ftp.sra.ebi.ac.uk/vol1/run/ERR324/ERR3240114/HG00096.final.cram
 curl -O https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/phase3/data/HG00100/exome_alignment/HG00100.mapped.ILLUMINA.bwa.GBR.exome.20121211.bam
 
-# WGS — extract paired FASTQs (CRAM needs the matching reference)
-samtools fastq \
-    --reference ~/refs/Homo_sapiens_assembly38/Homo_sapiens_assembly38.fasta \
-    -1 wgs-5M_1.fastq.gz -2 wgs-5M_2.fastq.gz \
-    -0 /dev/null -s /dev/null -n \
-    HG00096.final.cram
+# The reference the CRAM was compressed against (~3 GB), not the Broad FASTA above
+curl -O https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/technical/reference/GRCh38_reference_genome/GRCh38_full_analysis_set_plus_decoy_hla.fa
+
+# WGS — subsample primaries to ~5M pairs (CRAM needs the matching reference)
+samtools view -u -F 0x900 -s 42.013 \
+    --reference GRCh38_full_analysis_set_plus_decoy_hla.fa HG00096.final.cram \
+    | samtools collate -O -u - \
+    | samtools fastq -n -1 wgs-5M_1.fastq.gz -2 wgs-5M_2.fastq.gz \
+        -0 /dev/null -s /dev/null -
 
 # WES — same, BAM does not need --reference
-samtools fastq \
-    -1 wes-5M_1.fastq.gz -2 wes-5M_2.fastq.gz \
-    -0 /dev/null -s /dev/null -n \
-    HG00100.mapped.ILLUMINA.bwa.GBR.exome.20121211.bam
+samtools view -u -F 0x900 -s 42.049 \
+    HG00100.mapped.ILLUMINA.bwa.GBR.exome.20121211.bam \
+    | samtools collate -O -u - \
+    | samtools fastq -n -1 wes-5M_1.fastq.gz -2 wes-5M_2.fastq.gz \
+        -0 /dev/null -s /dev/null -
 ```
 
-`upload-data` will further downsample to 5M pairs (every-Nth-pair via
-`mawk`) when staging to S3.
+`upload-data` uploads these files as they are.
+
+**Run the subsampling on macOS.** `samtools view -s` mixes the seed through the
+platform's `rand()`, so the same command on Linux keeps different reads. The
+published WGS subsets were made on macOS. Check the pair counts below before
+uploading.
+
+### `wgs-10M` / `wgs-20M` / `wgs-40M` — nested long-run WGS subsets
+
+Larger subsets of the same `HG00096.final.cram`, for timing aligners that finish
+`wgs-5M` in seconds. They carry `sweep: false` in `config/samples.yaml`, so they
+run only when named:
+
+```bash
+pixi run python -m bwa_mem3_bench.cli submit \
+    --fg-labs-sha <sha> --target all --samples wgs-40M
+```
+
+`--target all` is required: the default target, `smoke`, ignores `--samples`. This
+runs bwa-mem3's default mode and bwa-mem2. To time `--fast`, bwa and minibwa on
+one of them, use the serialization target (`docs/SERIALIZATION.md`) with
+`serialization_samples`. `upload-data` also skips them unless named
+(`upload-data --what wgs-40M`).
+
+```bash
+# In ~/data-stage, with the CRAM and reference downloaded above
+# One pass over the CRAM -> 40M-pair primary-only superset
+samtools view -F 0x900 -s 42.104 -b \
+    --reference GRCh38_full_analysis_set_plus_decoy_hla.fa \
+    -o wgs-40M.superset.bam HG00096.final.cram
+
+# Each subset, from the superset (frac 026 -> 10M, 052 -> 20M, 104 -> 40M)
+for spec in 10M:026 20M:052 40M:104; do
+    n=${spec%%:*}; frac=${spec##*:}
+    samtools view -u -s "42.${frac}" wgs-40M.superset.bam \
+        | samtools collate -O -u - \
+        | samtools fastq -n -1 "wgs-${n}_1.fastq.gz" -2 "wgs-${n}_2.fastq.gz" \
+            -0 /dev/null -s /dev/null -
+done
+```
+
+| Sample    | `-s`     | Pairs      | S3 prefix                                |
+| --------- | -------- | ---------- | ---------------------------------------- |
+| `wgs-5M`  | `42.013` | 4,990,436  | `data/wgs/1kg-HG00096/downsampled-5M/`  |
+| `wgs-10M` | `42.026` | 9,984,691  | `data/wgs/1kg-HG00096/downsampled-10M/` |
+| `wgs-20M` | `42.052` | 19,971,300 | `data/wgs/1kg-HG00096/downsampled-20M/` |
+| `wgs-40M` | `42.104` | 39,936,730 | `data/wgs/1kg-HG00096/downsampled-40M/` |
+
+The subsets nest: for one seed on one platform, `samtools view -s` keeps every
+template at a larger fraction that it kept at a smaller one. Re-running `42.013`
+this way reproduced the published `wgs-5M` FASTQs byte for byte, and all of its
+read names are in each larger subset.
 
 ### `panel-agilent-qxt-5M` — Agilent SureSelect QXT cancer panel (public)
 
@@ -270,9 +328,9 @@ affect the comparison.
 
 ### Stage and upload
 
-`bwa_mem3_bench.cli upload-data` deterministically downsamples the source
+`bwa_mem3_bench.cli upload-data` deterministically downsamples the vendor
 FASTQs (every-Nth-pair via `mawk`) and uploads to
-`s3://<your-bucket>/data/<sample>/`. Source files are read from
+`s3://<your-bucket>/data/<sample>/`. Vendor files are read from
 `$BWA_MEM3_BENCH_VENDOR_ROOT/data/raw/vendor/` (root defaults to `./vendor-fastqs`).
 
 Place the source FASTQs into `$BWA_MEM3_BENCH_VENDOR_ROOT/data/raw/vendor/` with these names:
@@ -285,11 +343,12 @@ Place the source FASTQs into `$BWA_MEM3_BENCH_VENDOR_ROOT/data/raw/vendor/` with
 | `twist-emseq_2.fastq.gz`| Twist EM-seq R2                     |
 
 For the WGS / WES samples, place the converted FASTQs as
-`BWA_MEM3_BENCH_STAGE_ROOT/wgs-5M_{1,2}.fastq.gz` and
+`BWA_MEM3_BENCH_STAGE_ROOT/wgs-5M_{1,2}.fastq.gz` (and likewise
+`wgs-{10M,20M,40M}_{1,2}.fastq.gz`) and
 `BWA_MEM3_BENCH_STAGE_ROOT/wes-5M_{1,2}.fastq.gz` (`STAGE_ROOT` defaults
 to `./data-stage`).
 
-Then upload everything:
+Then upload everything except the opt-in WGS subsets, which upload by name:
 
 ```bash
 BWA_MEM3_BENCH_VENDOR_ROOT=/path/to/vendor-fastqs \

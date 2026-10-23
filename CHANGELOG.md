@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Nested long-run WGS samples `wgs-10M`, `wgs-20M` and `wgs-40M`.** Same
+  HG00096 CRAM and seed as `wgs-5M`, so each contains the smaller ones; they give
+  fast aligners a run long enough to time reliably. They set the new `sweep: false`
+  sample option, so the default sweep and `baseline_all` skip them, and
+  `upload-data --what all|data` does too. Run one with
+  `submit --fg-labs-sha <sha> --target all --samples wgs-40M`. `baseline_all` now
+  honours `--samples`.
+
 - **`aws golden-provenance-evidence` and `aws backfill-golden-provenance`** stamp
   historical `vs-golden.json` reports with the golden they were compared against,
   so Gate #2 can verify them instead of counting them unverified (#131). The

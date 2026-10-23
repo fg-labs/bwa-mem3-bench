@@ -40,7 +40,7 @@ release bless, follow `docs/RELEASE.md` (`bless-release` runs its preflight).
    accounts that pull the images, biffix's included) in the gitignored
    `cdk/cdk.context.json`; `""` means none, and then the deploy removes any
    existing cross-account pull grant.
-2. `upload-data --what all` (once per sample).
+2. `upload-data --what all` (once; `wgs-10M`/`-20M`/`-40M` only by name).
 3. `pixi run render-profile` whenever `cdk/outputs.json` changes; writes the
    gitignored `workflow/profiles/aws-batch/config.yaml`.
 4. Build and push the image. Normally in CI: `gh workflow run build-image.yml -f
@@ -194,7 +194,8 @@ to get wrong when changing it:
   own measurement (`tag-census` works offline on existing BAMs).
 - Derive per-sample tag facts from `layout` / `is_meth` (`METH_EXTRA_TAGS` next
   to `COMPARE_KINDS` in `workflow_config.py`), not per-sample YAML.
-- Only 16 samples (33 sample/kind pairs) ever reach compare-bams; `sim-*` truth
+- In the default sweep and `fast` targets, only 16 samples (33 sample/kind
+  pairs) reach compare-bams; `sim-*` truth
   samples are graded by holodeck instead. Don't size tag work off
   `config/samples.yaml`.
 - `pa` and non-meth `RG` are deliberately left out of `expect_tags`, pinned by

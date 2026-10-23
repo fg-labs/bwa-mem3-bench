@@ -203,7 +203,8 @@ def upload_data(
     bwa-mem2 indexes); see ``docs/data-setup.md``.
 
     :param what: one of `all`, `references`, `data`, `minibwa-index`, or a
-        single sample name.
+        single sample name. Opt-in samples (`wgs-10M`, `wgs-20M`, `wgs-40M`)
+        upload only by name.
     :param bucket: destination S3 bucket. Defaults to the bucket from
         ``cdk/outputs.json`` (or the ``BWA_MEM3_BENCH_S3_BUCKET`` env var).
     :param dry_run: print commands only.
@@ -213,7 +214,8 @@ def upload_data(
     if what in ("all", "minibwa-index"):
         _upload_minibwa_index(bucket, dry_run=dry_run)
     if what in ("all", "data"):
-        for sample in sample_sources(bucket):
-            _upload_sample(sample, bucket, dry_run=dry_run)
+        for sample, src in sample_sources(bucket).items():
+            if not src.opt_in:
+                _upload_sample(sample, bucket, dry_run=dry_run)
     elif what not in ("all", "references", "data", "minibwa-index"):
         _upload_sample(what, bucket, dry_run=dry_run)

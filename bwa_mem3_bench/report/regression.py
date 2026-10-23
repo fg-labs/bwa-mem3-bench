@@ -646,13 +646,17 @@ def _is_golden_swept(sample: Sample | None, name: str) -> bool:
     """Whether the workflow requests vs-golden for ``name`` (its `SWEEP_SAMPLES` filter).
 
     Truth, ``--fast``, ``--compat`` and ALT-aware samples never get a vs-golden
-    comparison, so a golden holding them must not make the gate expect one. A sample
-    missing from the config is kept: there is no filter to say it is exempt. Keep
-    this in step with `SWEEP_SAMPLES` in `workflow/Snakefile`.
+    comparison, so a golden holding them must not make the gate expect one. A
+    ``sweep: false`` sample gets one only if the golden holds it, which
+    `missing_golden_cells` does not require, so it is exempt too; a comparison that
+    does exist is still gated. A sample missing from the config is kept: there is no
+    filter to say it is exempt. Keep this in step with `SWEEP_SAMPLES` in `workflow/Snakefile`.
     """
     if name.endswith("-fast"):
         return False
-    return sample is None or not (sample.truth or sample.is_compat or sample.alt_aware)
+    return sample is None or (
+        sample.sweep and not (sample.truth or sample.is_compat or sample.alt_aware)
+    )
 
 
 def _missing_golden_cells(
@@ -667,7 +671,7 @@ def _missing_golden_cells(
     ``golden_ref_sha``, read from its ingested trials -- not from the comparisons
     that exist, which would let a golden-backed sample with no comparison at all
     drop out of scope. The golden is blessed from that run, and `bless-release`'s
-    preflight refuses a golden missing any of its cells, so the two hold the same
+    preflight refuses a golden missing any of its sweep cells, so the two hold the same
     cells.
 
     A rep whose comparison records a different golden counts as missing here:

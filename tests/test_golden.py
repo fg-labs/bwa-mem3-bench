@@ -352,6 +352,21 @@ def test_missing_golden_cells_reports_run_cells_absent_from_golden() -> None:
         assert golden.missing_golden_cells("B", sha) == [("wes-5M", "c6a"), ("wgs-5M", "c6a")]
 
 
+def test_missing_golden_cells_ignores_opt_in_samples_run_under_the_golden_sha() -> None:
+    """Timing wgs-40M on a blessed SHA must not fail the next release's preflight."""
+    sha = "abc"
+    _, patched = _patch_prefixes(
+        {
+            f"runs/{sha}/": [
+                f"runs/{sha}/{s}/c6a/rep-1/benchmarks/meta.json" for s in ("wes-5M", "wgs-40M")
+            ],
+            f"golden/fg-labs-{sha}/": [],
+        }
+    )
+    with patched:
+        assert golden.missing_golden_cells("B", sha) == [("wes-5M", "c6a")]
+
+
 def test_run_and_golden_parsers_skip_empty_sample_or_arch() -> None:
     """A key with an empty path component is not a cell, so it cannot be reported missing."""
     sha = "abc"

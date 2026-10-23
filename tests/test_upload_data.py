@@ -598,3 +598,23 @@ def test_a_failed_r2_transform_uploads_nothing(monkeypatch, tmp_path) -> None:
         _upload_sample("smoke-meth-trim", "test-bucket", dry_run=False)
 
     assert [c[0] for c in calls] == ["bash", "bash"]  # R1 staged, R2 attempted, no upload
+
+
+@pytest.mark.parametrize("what", ["all", "data"])
+def test_upload_all_data_skips_opt_in_samples_but_naming_one_uploads_it(monkeypatch, what) -> None:
+    uploaded: list[str] = []
+    for name in ("_upload_reference", "_upload_minibwa_index"):
+        monkeypatch.setattr(_upload_data_mod, name, lambda bucket, dry_run=False: None)
+    monkeypatch.setattr(
+        _upload_data_mod,
+        "_upload_sample",
+        lambda sample, bucket, dry_run=False: uploaded.append(sample),
+    )
+
+    _upload_data_mod.upload_data(what=what, bucket="test-bucket", dry_run=True)
+    assert "wgs-5M" in uploaded
+    assert not {"wgs-10M", "wgs-20M", "wgs-40M"} & set(uploaded)
+
+    uploaded.clear()
+    _upload_data_mod.upload_data(what="wgs-40M", bucket="test-bucket", dry_run=True)
+    assert uploaded == ["wgs-40M"]

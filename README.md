@@ -195,7 +195,8 @@ silently the CLI makes the choice explicit — pass `--no-tag-guard` for
 exploratory comparisons against an unfamiliar BAM pair, where the tag set is
 what you are trying to find out.
 
-**Coverage.** Sixteen samples — 33 (sample, kind) pairs — ever reach `compare-bams`:
+**Coverage.** In the default sweep and the `fast` targets, sixteen samples — 33
+(sample, kind) pairs — reach `compare-bams`:
 `SWEEP_SAMPLES` (which excludes `truth` samples, so no `sim-*` dataset runs a
 comparison at all), the six `FAST_REAL_BASES` siblings for `vs_default`, and the
 hard-coded `fast_smoke` targets. The allowlist is the measured union over a

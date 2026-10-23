@@ -26,7 +26,8 @@ from typing import Any, TypeVar
 import boto3
 import botocore.config
 
-from bwa_mem3_bench import aws_config
+from bwa_mem3_bench import REPO_ROOT, aws_config
+from bwa_mem3_bench.workflow_config import load_config
 
 # Wall-clock cap on the whole golden listing. It runs while the Snakefile parses
 # (on the coordinator and again on every worker), so a stalled S3 endpoint must
@@ -284,6 +285,9 @@ def missing_golden_cells(bucket: str, golden_ref_sha: str) -> list[tuple[str, st
     ``benchmarks/meta.json``. The ``meta.json`` (:func:`parse_run_cells`) lets the
     check outlive the run's BAMs; the BAM covers an older run that lacks one.
 
+    ``sweep: false`` samples are not part of a bless, so one run ad hoc under the
+    golden's SHA is never reported missing.
+
     :raises RuntimeError: if the run tree holds neither file for any rep, since there
         is then nothing to check the golden against -- reporting "nothing missing"
         would pass a golden that was never verified.
@@ -301,4 +305,5 @@ def missing_golden_cells(bucket: str, golden_ref_sha: str) -> list[tuple[str, st
     golden_cells = parse_golden_cells(
         list_recursive(f"s3://{bucket}/golden/fg-labs-{golden_ref_sha}/"), golden_ref_sha
     )
-    return sorted(run_cells - golden_cells)
+    opt_in = {name for name, s in load_config(REPO_ROOT / "config").samples.items() if not s.sweep}
+    return sorted(cell for cell in run_cells - golden_cells if cell[0] not in opt_in)
