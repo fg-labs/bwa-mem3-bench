@@ -92,10 +92,34 @@ class StorageStack(cdk.Stack):
                 s3.TransitionDefaultMinimumObjectSize.ALL_STORAGE_CLASSES_128_K
             ),
             lifecycle_rules=[
-                # Aligned BAMs under runs/<sha>/: Glacier IR after 30 days, gone
-                # after 180. Filtered by size, not by tag, because the workflow
-                # never tags what it writes; the per-run artifacts are far below
-                # 100 MiB. `aws cleanup-s3` deletes older runs' BAMs sooner.
+                # Every object over 1 MiB: S3 Intelligent-Tiering from day 0. It
+                # moves an object to cheaper tiers after 30 and 90 days without a
+                # read and back on the next one, with no retrieval fee and no minimum
+                # storage duration, so it is safe for caches whose read pattern
+                # varies (references/, baseline/, minibwa/, indexes). Its per-object
+                # monitoring fee breaks even at ~256 KiB; the 1 MiB floor leaves
+                # margin for the one-time transition request and for objects deleted
+                # before they reach a cheaper tier. The Glacier IR rules below still
+                # fire at day 30 for large runs/ and golden/ BAMs (a supported
+                # Intelligent-Tiering -> Glacier IR transition): $0.004/GB-month from
+                # day 30 rather than day 90, at the cost of a $0.03/GB fee on each read
+                # and a 90-day minimum.
+                s3.LifecycleRule(
+                    id="intelligent-tiering",
+                    object_size_greater_than=1024 * 1024,
+                    transitions=[
+                        s3.Transition(
+                            storage_class=s3.StorageClass.INTELLIGENT_TIERING,
+                            transition_after=cdk.Duration.days(0),
+                        ),
+                    ],
+                ),
+                # Aligned BAMs under runs/<sha>/: Glacier IR after 30 days. Filtered
+                # by size, not by tag, because the workflow never tags what it
+                # writes; the per-run artifacts are far below 100 MiB. No expiration:
+                # `aws cleanup-s3` owns deletion, because only it knows which run
+                # trees are blessed-golden sources and must be kept in full
+                # (golden/ holds just the gate-#2 subset of a run's BAMs).
                 s3.LifecycleRule(
                     id="runs-aligned-bam-lifecycle",
                     prefix="runs/",
@@ -106,12 +130,12 @@ class StorageStack(cdk.Stack):
                             transition_after=cdk.Duration.days(30),
                         ),
                     ],
-                    expiration=cdk.Duration.days(180),
                 ),
                 # Golden BAMs under golden/fg-labs-<sha>/: kept forever, so every
                 # blessed release stays reproducible, but moved to Glacier IR after
                 # 30 days. Gate #2 reads only the current golden, which a release
-                # cadence under 30 days keeps in Standard.
+                # cadence under 30 days keeps in Intelligent-Tiering's frequent-access
+                # tier (no retrieval fee) rather than Glacier IR.
                 s3.LifecycleRule(
                     id="golden-bam-archive",
                     prefix="golden/",
@@ -123,11 +147,14 @@ class StorageStack(cdk.Stack):
                         ),
                     ],
                 ),
-                # The bucket is versioned, so an overwrite or delete leaves a
-                # noncurrent version; drop those after 30 days.
+                # The bucket is versioned, so an overwrite, a delete, or an in-place
+                # copy that changes storage class (unlike a lifecycle transition)
+                # leaves a noncurrent version, billed at its old class. Seven days is
+                # enough to undo a mistaken delete; 30 let same-SHA re-runs and a
+                # manual copy of golden/ to Glacier IR hold ~2 TiB of Standard copies.
                 s3.LifecycleRule(
                     id="expire-noncurrent-versions",
-                    noncurrent_version_expiration=cdk.Duration.days(30),
+                    noncurrent_version_expiration=cdk.Duration.days(7),
                 ),
                 s3.LifecycleRule(
                     id="abort-incomplete-multipart-uploads",

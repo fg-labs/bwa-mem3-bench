@@ -162,7 +162,8 @@ def _golden_complete_check(golden_sha: str) -> tuple[bool, str]:
         return False, (
             f"{label} -- {len(missing)} cell(s) missing, e.g. {shown}; "
             f"re-run bless-golden --from-s3 --fg-labs-sha {golden_sha}, which copies from "
-            "the run's BAMs; if those have expired, restore or regenerate them first"
+            "the run's BAMs; if `aws cleanup-s3` has deleted those, restore them (deleted "
+            "versions are kept for 7 days) or regenerate them first"
         )
     return True, label
 

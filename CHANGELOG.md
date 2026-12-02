@@ -81,6 +81,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **S3 lifecycle**: every object over 1 MiB now moves to Intelligent-Tiering
+  on day 0, so caches nobody has read for 30 or 90 days get cheaper on their own
+  with no retrieval fee. Run BAMs no longer expire after 180 days: `aws cleanup-s3`
+  is now the only thing that deletes them, so the run trees of blessed-golden SHAs
+  are kept in full. Noncurrent versions now expire after 7 days instead of 30.
 - **The sweep and thread-scaling ladder no longer time htslib's close-time
   fsync.** `align_fg_labs` and `align_thread_scaling` write `--bam=0 -o -`
   piped into `cat`, as the arena does, instead of `-o file`: htslib

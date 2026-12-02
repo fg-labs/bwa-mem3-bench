@@ -34,9 +34,6 @@ EXPECTED_ARENA_QUEUE_COUNT = 2
 # happily follow it wherever it moved.
 EXPECTED_OIDC_SUBJECT = "repo:fg-labs/bwa-mem3-bench:environment:image-build"
 
-# runs/ BAMs are deleted 180 days after upload (golden/ BAMs never are).
-EXPECTED_RUN_BAM_EXPIRATION_DAYS = 180
-
 
 def _synth(out_dir: Path) -> None:
     """Invoke `python app.py` from the cdk dir with CDK_OUTDIR override."""
@@ -251,31 +248,37 @@ def _bucket_lifecycle(tmp_path: Path) -> dict[str, object]:
 def test_bucket_lifecycle_matches_the_deployed_rules(tmp_path: Path) -> None:
     """The stack declares every rule the live bucket runs, so a deploy cannot drop one.
 
-    The run-BAM rule filters by size (the workflow never tags its BAMs), deleted
-    versions expire after 30 days (the bucket is versioned), and stalled multipart
-    uploads are aborted after 7.
+    The run-BAM rule filters by size (the workflow never tags its BAMs) and never
+    expires (``aws cleanup-s3`` deletes run BAMs), objects over 1 MiB start in
+    Intelligent-Tiering, deleted versions expire after 7 days (the bucket is
+    versioned), and stalled multipart uploads are aborted after 7.
     """
     lifecycle = _bucket_lifecycle(tmp_path)
     assert lifecycle["TransitionDefaultMinimumObjectSize"] == "all_storage_classes_128K"
     rules = {r["Id"]: r for r in lifecycle["Rules"]}  # type: ignore[attr-defined]
+    assert set(rules) == {
+        "intelligent-tiering",
+        "runs-aligned-bam-lifecycle",
+        "golden-bam-archive",
+        "expire-noncurrent-versions",
+        "abort-incomplete-multipart-uploads",
+    }
     assert all(r["Status"] == "Enabled" for r in rules.values())
     runs = rules["runs-aligned-bam-lifecycle"]
     assert runs["Prefix"] == "runs/"
     assert runs["ObjectSizeGreaterThan"] == 100 * 1024 * 1024
     assert "TagFilters" not in runs
     assert runs["Transitions"] == [{"StorageClass": "GLACIER_IR", "TransitionInDays": 30}]
-    assert runs["ExpirationInDays"] == EXPECTED_RUN_BAM_EXPIRATION_DAYS
-    # No other enabled rule whose prefix covers runs/ may expire current versions sooner.
+    # `aws cleanup-s3` owns run-BAM deletion (it keeps blessed-golden run trees), so
+    # no enabled rule whose prefix covers runs/ may expire current versions.
     for rule in rules.values():
         prefix = rule.get("Prefix", "")
-        if (
-            rule["Status"] == "Enabled"
-            and rule["Id"] != runs["Id"]
-            and ("runs/".startswith(prefix) or prefix.startswith("runs/"))
+        if rule["Status"] == "Enabled" and (
+            "runs/".startswith(prefix) or prefix.startswith("runs/")
         ):
             assert "ExpirationInDays" not in rule, rule["Id"]
             assert "ExpirationDate" not in rule, rule["Id"]
-    # The two housekeeping rules cover the whole bucket: no prefix, size or tag filter.
+    # The housekeeping rules cover the whole bucket: no prefix, size or tag filter.
     for rule_id in ("expire-noncurrent-versions", "abort-incomplete-multipart-uploads"):
         rule = rules[rule_id]
         assert rule.get("Prefix", "") == "", rule_id
@@ -283,16 +286,25 @@ def test_bucket_lifecycle_matches_the_deployed_rules(tmp_path: Path) -> None:
         assert "ObjectSizeGreaterThan" not in rule, rule_id
         assert "ObjectSizeLessThan" not in rule, rule_id
     noncurrent = rules["expire-noncurrent-versions"]
-    assert noncurrent["NoncurrentVersionExpiration"] == {"NoncurrentDays": 30}
+    assert noncurrent["NoncurrentVersionExpiration"] == {"NoncurrentDays": 7}
+    # Tiering covers every prefix but skips objects too small for its monitoring fee to pay off.
+    tiering = rules["intelligent-tiering"]
+    assert tiering.get("Prefix", "") == ""
+    assert "TagFilters" not in tiering
+    assert tiering["ObjectSizeGreaterThan"] == 1024 * 1024
+    assert tiering["Transitions"] == [
+        {"StorageClass": "INTELLIGENT_TIERING", "TransitionInDays": 0}
+    ]
     multipart = rules["abort-incomplete-multipart-uploads"]
     assert multipart["AbortIncompleteMultipartUpload"] == {"DaysAfterInitiation": 7}
 
 
 def test_golden_bams_move_to_glacier_ir_and_never_expire(tmp_path: Path) -> None:
-    """Old goldens are kept (any release stays reproducible) but leave Standard.
+    """Old goldens are kept (any release stays reproducible) but move to Glacier IR.
 
     Gate #2 reads only the current golden, which a release cadence under 30 days
-    keeps in Standard; older goldens move to Glacier IR and are never expired.
+    keeps in Intelligent-Tiering's frequent-access tier; older goldens move to
+    Glacier IR and are never expired.
     """
     lifecycle = _bucket_lifecycle(tmp_path)
     rules = {r["Id"]: r for r in lifecycle["Rules"]}  # type: ignore[attr-defined]

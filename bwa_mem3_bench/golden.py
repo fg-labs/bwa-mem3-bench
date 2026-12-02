@@ -208,9 +208,8 @@ def parse_run_cells(keys: Iterable[str], fg_labs_sha: str) -> frozenset[tuple[st
     """Map the object keys under ``runs/<sha>/`` to the ``(sample, arch)`` cells it aligned.
 
     Reads ``<sample>/<arch>/rep-<N>/benchmarks/meta.json`` rather than ``aligned.bam``.
-    The align rule writes both, but the bucket lifecycle expires run BAMs after 180
-    days and ``aws cleanup-s3`` deletes older runs' BAMs sooner, while the small
-    per-rep artifacts are kept for good.
+    The align rule writes both, but ``aws cleanup-s3`` deletes older runs' BAMs,
+    while the small per-rep artifacts are kept for good.
     """
     prefix = f"runs/{fg_labs_sha}/"
     cells: set[tuple[str, str]] = set()
