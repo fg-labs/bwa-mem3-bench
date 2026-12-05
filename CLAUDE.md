@@ -198,6 +198,9 @@ All commands are `pixi run python -m bwa_mem3_bench.cli <subcommand>`.
   ingests and the `baseline/`/`minibwa/` caches. `--workflow-sources` also drops
   the root `snakemake-workflow-sources.*.tar.xz` bundles. Safe by default
   (preview unless `--force`); refuses to delete while any project job is active.
+  It is the only thing that deletes run BAMs: the bucket lifecycle moves run
+  objects over 100 MiB to Glacier IR after 30 days (smaller BAMs and indexes stay
+  in Intelligent-Tiering) but never expires them, so run it after each bless.
 
 ## Queue routing
 

@@ -396,8 +396,8 @@ def test_missing_golden_cells_counts_cells_with_a_bam_or_a_meta_json() -> None:
         assert golden.missing_golden_cells("B", sha) == [("sim-wgs", "c6a"), ("wgs-5M", "c6a")]
 
 
-def test_missing_golden_cells_survives_expired_run_bams() -> None:
-    """The run BAMs expire after 180 days; the per-rep meta.json does not."""
+def test_missing_golden_cells_survives_deleted_run_bams() -> None:
+    """`aws cleanup-s3` deletes old runs' BAMs; the per-rep meta.json survives."""
     sha = "abc"
     _, patched = _patch_prefixes(
         {
