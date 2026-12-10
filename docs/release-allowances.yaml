@@ -505,7 +505,7 @@ allowances:
       as regressions:
 
       (1) 7 of 8 are on c7i/m7i, the two documented noisy AWS Batch spot pools
-      (10-15% CV vs 1-2% on the other four archs; see CLAUDE.md), and 3 of the 8
+      (10-15% CV vs 1-2% on the other four archs; see docs/measurement-notes.md), and 3 of the 8
       are unreplicated single-rep comparisons. The arena's own interleaved,
       same-host c7i measurement (immune to this cross-run substrate confound)
       shows wall-clock is noise-level between v0.9.0 and v0.10.0 on that
