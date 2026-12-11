@@ -81,6 +81,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Gate #2 checks which golden each vs-golden comparison used** (#131).
+  `compare_vs_golden` now records the golden SHA in `vs-golden.json`, and
+  `benchmark.db` stores it in the new `comparisons.reference_sha` column (schema
+  v15, migrated in place). A comparison that records a different golden than
+  `--golden-ref-sha` (or its canonical SHA, for an alias) was reused from an
+  earlier submit, so on a cell the golden holds it counts as missing and fails the
+  gate; re-run it with `--forcerun compare_vs_golden`. Comparisons written before
+  this record none and still count, under a warning that they are unverified.
+  The stamp step runs in the worker image, so rebuild the per-SHA images
+  (including routed variants such as `-neoverse-v2`) from this change before
+  submitting with it; a worker image built earlier fails every `compare_vs_golden`.
 - **S3 lifecycle**: every object over 1 MiB now moves to Intelligent-Tiering
   on day 0, so caches nobody has read for 30 or 90 days get cheaper on their own
   with no retrieval fee. Run BAMs no longer expire after 180 days: `aws cleanup-s3`

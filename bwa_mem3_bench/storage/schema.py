@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 # Increment this whenever the schema changes in a backward-incompatible way.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # The table definitions only. `user_version` is deliberately NOT set here:
 # `storage.sqlite.connect` stamps it from SCHEMA_VERSION in the same transaction
@@ -94,6 +94,11 @@ CREATE TABLE IF NOT EXISTS comparisons (
     -- written before compare-bams emitted it. Gate #1 reads it for samples
     -- whose drift budget is declared with `metric: confident_relocation`.
     placement_json   TEXT,
+    -- The SHA of the reference the query was compared against, stamped into the
+    -- compare JSON by the workflow. Recorded for vs-golden so Gate #2 can tell a
+    -- comparison against the requested golden from one reused from an earlier
+    -- golden. NULL for rows written before it was recorded (provenance unknown).
+    reference_sha    TEXT,
     UNIQUE (trial_id, kind)
 );
 

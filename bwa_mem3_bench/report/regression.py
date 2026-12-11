@@ -57,6 +57,11 @@ from bwa_mem3_bench.registry import (
     is_report_only,
     load_registry,
 )
+from bwa_mem3_bench.release_allowances import (
+    DEFAULT_ALLOWANCES_PATH,
+    canonical_golden_sha,
+    load_allowances,
+)
 from bwa_mem3_bench.report.meth_accuracy_gate import (
     ABS_TOL_PPM,
     PP_TOL,
@@ -665,10 +670,17 @@ def _missing_golden_cells(
     preflight refuses a golden missing any of its cells, so the two hold the same
     cells.
 
+    A rep whose comparison records a different golden counts as missing here:
+    `_apply_golden_provenance` has already cleared its concordance and put the
+    golden it recorded in ``other_golden``. Scoping it like any other missing
+    comparison means only cells the workflow re-requests under this golden can
+    fail, so `--forcerun compare_vs_golden` always clears the failure.
+
     Returns ``(missing, ingested)``: one row per (sample, arch) with the number of
-    reps missing the comparison, sorted by (sample, arch); and whether the golden
-    run has any trials. When it has none the scope is unknown, ``missing`` is
-    empty, and `check_regression` fails on ``ingested`` instead.
+    reps missing the comparison and the other goldens those reps recorded
+    (``none`` when they recorded none), sorted by (sample, arch); and whether the
+    golden run has any trials. When it has none the scope is unknown, ``missing``
+    is empty, and `check_regression` fails on ``ingested`` instead.
     """
     golden_cells = query_df(
         db_path,
@@ -681,12 +693,60 @@ def _missing_golden_cells(
     missing = expected[expected["golden_concordance"].isna()]
     per_cell = (
         missing.groupby(["sample", "arch"])
-        .size()
-        .reset_index(name="missing_reps")
+        .agg(
+            missing_reps=("rep", "size"),
+            other_goldens=(
+                "other_golden",
+                lambda shas: ", ".join(sorted(set(shas.dropna()))) or "none",
+            ),
+        )
+        .reset_index()
         .sort_values(["sample", "arch"])
         .reset_index(drop=True)
     )
     return per_cell, not golden_cells.empty
+
+
+def _accepted_golden_shas(golden_ref_sha: str) -> set[str]:
+    """The SHAs a comparison may record and still count as against ``golden_ref_sha``.
+
+    `submit` stamps the canonical SHA of an aliased golden (the key its BAMs live
+    under), while ``--golden-ref-sha`` may name the alias, so both are accepted.
+    """
+    canonical = canonical_golden_sha(load_allowances(DEFAULT_ALLOWANCES_PATH), golden_ref_sha)
+    return {golden_ref_sha, canonical}
+
+
+def _apply_golden_provenance(new_df: pd.DataFrame, golden_ref_sha: str) -> pd.DataFrame:
+    """Treat vs-golden comparisons recorded against another golden as absent.
+
+    A comparison records the golden SHA it was made against (`reference_sha`).
+    One that records a different golden than ``golden_ref_sha`` was reused from an
+    earlier submit and says nothing about this golden: its concordance is cleared,
+    so it leaves the concordance summary and threshold and, on a cell the golden
+    holds, is reported missing by `_missing_golden_cells`; the golden it recorded
+    is kept in ``other_golden``. One that records none predates provenance
+    recording: it still counts, since re-running every historical comparison is
+    not affordable, and `_gate2_section` warns that it is unverified. Without
+    ``golden_ref_sha`` there is nothing to check against and nothing changes.
+
+    Returns a copy of ``new_df`` with the ``other_golden`` column added.
+    """
+    out = new_df.copy()
+    out["other_golden"] = None
+    if not golden_ref_sha:
+        return out
+    accepted = _accepted_golden_shas(golden_ref_sha)
+    other = out["golden_concordance"].notna() & out["golden_reference"].notna()
+    other &= ~out["golden_reference"].isin(accepted)
+    out.loc[other, "other_golden"] = out.loc[other, "golden_reference"]
+    out.loc[other, "golden_concordance"] = math.nan
+    return out
+
+
+def _plural(count: int, noun: str) -> str:
+    """``count`` and ``noun``, with an ``s`` unless ``count`` is one."""
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
 def _gate2_section(  # noqa: PLR0913
@@ -697,25 +757,28 @@ def _gate2_section(  # noqa: PLR0913
     n_compares: int,
     golden_ingested: bool,
     missing: pd.DataFrame,
+    unverified: pd.DataFrame,
 ) -> list[str]:
-    """Render Gate #2's summary and its missing-comparison failures.
+    """Render Gate #2's summary, its unverified-provenance warning, and its failures.
 
     The summary always appears, so a passing gate shows how much it checked
     rather than reading the same as a gate that had nothing to check.
+    ``n_compares`` counts only comparisons against the requested golden or
+    recording none (see `_apply_golden_provenance`).
     """
     out: list[str] = []
     out.append("## Gate #2 — vs golden")
     out.append("")
     if n_compares:
         out.append(
-            f"{len(conc)} cells, {n_compares} compares, min concordance "
+            f"{_plural(len(conc), 'cell')}, {_plural(n_compares, 'compare')}, min concordance "
             f"{conc['golden_concordance'].min():.4f}%."
         )
     elif golden_ref_sha:
         out.append(
-            f"**FAIL:** no vs-golden comparisons for `{new_sha}`, although golden "
-            f"`{golden_ref_sha}` was expected. The run did not compare against it, or "
-            f"the comparisons were not collected."
+            f"**FAIL:** no vs-golden comparisons against golden `{golden_ref_sha}` for "
+            f"`{new_sha}`. The run did not compare against it, compared against another "
+            f"golden, or the comparisons were not collected."
         )
     else:
         out.append("No vs-golden comparisons (no golden pinned); Gate #2 not evaluated.")
@@ -728,13 +791,32 @@ def _gate2_section(  # noqa: PLR0913
         )
         out.append("")
 
+    if not unverified.empty:
+        n_cells = len(unverified[["sample", "arch"]].drop_duplicates())
+        out.append(
+            f"**WARNING:** {len(unverified)} of {n_compares} vs-golden compares "
+            f"({_plural(n_cells, 'cell')}) record no golden, so they cannot be shown to "
+            f"compare against `{golden_ref_sha}`. They were written before provenance was "
+            f"recorded, or by an image built before it was; they count, unverified. To "
+            f"verify them, re-run with `--forcerun compare_vs_golden` on an image built "
+            f"from this change."
+        )
+        out.append("")
+
     if not missing.empty:
         out.append("## Gate #2 failures — missing vs-golden comparisons")
         out.append("")
         out.append(
+            "A rep compared against another golden (`other_goldens`) counts as missing. "
+            "Re-run the cell with `--forcerun compare_vs_golden`."
+        )
+        out.append("")
+        out.append(
             md_table(
-                ["sample", "arch", "missing_reps"],
-                missing[["sample", "arch", "missing_reps"]].to_records(index=False).tolist(),
+                ["sample", "arch", "missing_reps", "other_goldens"],
+                missing[["sample", "arch", "missing_reps", "other_goldens"]]
+                .to_records(index=False)
+                .tolist(),
             )
         )
         out.append("")
@@ -852,7 +934,8 @@ def check_regression(
         db_path,
         """
         SELECT t.sample, t.arch, t.rep, t.wall_seconds, t.image_variant,
-               c.concordance_pct AS golden_concordance
+               c.concordance_pct AS golden_concordance,
+               c.reference_sha AS golden_reference
         FROM trials t
         LEFT JOIN comparisons c
           ON c.trial_id = t.id AND c.kind = ?
@@ -878,14 +961,17 @@ def check_regression(
     truth_samples = {name for name, s in config.samples.items() if s.truth}
     cells = _build_perf_cells(new_df, prev_df, truth_samples)
 
-    conc = (
-        new_df[new_df["golden_concordance"].notna()]
-        .groupby(["sample", "arch"])["golden_concordance"]
-        .min()
-        .reset_index()
-    )
+    # Comparisons recorded against another golden are treated as absent from
+    # here on: out of the concordance summary and threshold, and missing on the
+    # cells the golden holds.
+    new_df = _apply_golden_provenance(new_df, golden_ref_sha)
+    compared = new_df[new_df["golden_concordance"].notna()]
+    conc = compared.groupby(["sample", "arch"])["golden_concordance"].min().reset_index()
     concordance_fails = conc[conc["golden_concordance"] < CONCORDANCE_THRESHOLD]
-    n_golden_compares = int(new_df["golden_concordance"].notna().sum())
+    n_golden_compares = len(compared)
+    unverified = (
+        compared[compared["golden_reference"].isna()] if golden_ref_sha else compared.iloc[0:0]
+    )
     missing_golden, golden_ingested = (
         _missing_golden_cells(db_path, new_df, golden_ref_sha)
         if golden_ref_sha
@@ -978,7 +1064,9 @@ def check_regression(
         ),
         f"- Gate #2 (vs golden / last release): concordance ≥ {CONCORDANCE_THRESHOLD}%"
         + (
-            f" against golden `{golden_ref_sha}`; fails closed on missing comparisons."
+            f" against golden `{golden_ref_sha}`; fails closed on missing comparisons,"
+            f" counting one recorded against a different golden as missing (legacy ones"
+            f" that record none are counted, flagged unverified)."
             if golden_ref_sha
             else ". No golden given, so missing comparisons are not gated."
         ),
@@ -1045,6 +1133,7 @@ def check_regression(
             n_compares=n_golden_compares,
             golden_ingested=golden_ingested,
             missing=missing_golden,
+            unverified=unverified,
         )
     )
 

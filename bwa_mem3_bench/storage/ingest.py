@@ -13,7 +13,13 @@ from statistics import median
 from typing import Any, NamedTuple
 
 from bwa_mem3_bench.golden import is_rep_dir
-from bwa_mem3_bench.storage import VS_BASELINE, VS_DEFAULT, VS_GOLDEN, VS_X86
+from bwa_mem3_bench.storage import (
+    REFERENCE_SHA_KEY,
+    VS_BASELINE,
+    VS_DEFAULT,
+    VS_GOLDEN,
+    VS_X86,
+)
 from bwa_mem3_bench.storage.sqlite import (
     ARENA_V14_COLUMNS,
     upsert_accuracy,
@@ -584,6 +590,9 @@ def ingest_run(
                         by_class_json=json.dumps(comp.get("by_class", {})),
                         supp_json=_supp_json(comp),
                         placement_json=_placement_json(comp),
+                        reference_sha=(
+                            str(comp[REFERENCE_SHA_KEY]) if comp.get(REFERENCE_SHA_KEY) else None
+                        ),
                         commit=False,
                     )
 

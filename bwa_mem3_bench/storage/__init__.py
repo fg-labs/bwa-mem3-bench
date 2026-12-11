@@ -10,3 +10,8 @@ VS_X86 = "vs-x86"
 # (fg-labs/bwa-mem3 PR #189). Produced by the `compare_vs_default` rule and the
 # opt-in `fast` target; stored as a `comparisons.kind` like the others.
 VS_DEFAULT = "vs-default"
+
+# Key under which a compare JSON records the SHA of the reference it was compared
+# against (written by `bwa_mem3_bench.compare_provenance`, stored as
+# `comparisons.reference_sha`).
+REFERENCE_SHA_KEY = "reference_sha"
