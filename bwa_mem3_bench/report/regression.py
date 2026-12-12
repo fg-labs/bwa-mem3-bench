@@ -19,9 +19,9 @@ The report aggregates wall_seconds across reps to per-(sample, arch) medians
 and ranges. A perf delta only fails the gate when the new wall_s range lies
 entirely above the previous range — overlapping ranges are marked `noisy`
 and explicitly do not fail the gate. This keeps Sapphire Rapids spot-pool
-noise (m7i / c7i, ~10-50% CV per CLAUDE.md) from masquerading as a real
-SHA-vs-SHA regression while still catching clean signals on the low-CV
-archs (c6a / c7a / c7g / c8g, ~1% CV).
+noise (m7i / c7i, ~11% median CV per docs/measurement-notes.md) from
+masquerading as a real SHA-vs-SHA regression while still catching clean signals
+on the low-CV archs (c6a / c7a / c7g / c8g, ~1% CV).
 
 Two kinds of cell never carry a hard perf verdict, by two DIFFERENT mechanisms.
 Cells with < 2 reps on either side (a single point has no range — see

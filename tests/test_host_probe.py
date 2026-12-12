@@ -100,11 +100,11 @@ def _in_code(pattern: str, text: str) -> bool:
     invocations in `scaling.smk` left all four of this module's rule assertions
     green until they were anchored this way.
 
-    CLAUDE.md records the same trap for `build.py`, and `tests/test_compat_arm.py`
-    solves it for a different shape with `_code_only()` (which strips comments and
-    docstrings from a whole rule body). Anchoring per-pattern is the narrower form:
-    it needs no rule-body extraction, and the leading `\\s*` still tolerates the
-    indentation both Dockerfile `RUN` continuations and snakemake shell bodies use.
+    `tests/test_compat_arm.py` solves the same trap for a different shape with
+    `_code_only()` (which strips comments and docstrings from a whole rule body).
+    Anchoring per-pattern is the narrower form: it needs no rule-body extraction,
+    and the leading `\\s*` still tolerates the indentation both Dockerfile `RUN`
+    continuations and snakemake shell bodies use.
     """
     return _code_match(pattern, text) is not None
 

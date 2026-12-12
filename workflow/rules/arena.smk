@@ -5,7 +5,7 @@ Why this exists. The regular sweep (`rule all`) measures ONE fg-labs SHA per
 Batch run, on spot instances, and a release-over-release wall-time claim is
 built by comparing two SEPARATE runs' recorded medians -- which can be weeks
 apart, on different (spot) hosts. `fg-labs/bwa-mem3#92` and the c6a hic-1M
-false regression (see CLAUDE.md) both turned out to be exactly this: a
+false regression (see docs/measurement-notes.md) both turned out to be exactly this: a
 measurement-substrate artifact, not a codegen change, and each needed an
 expensive one-off bare-metal reproduction to settle. The arena makes that
 reproduction a routine, repeatable part of every release bless: every arm
@@ -195,11 +195,11 @@ via `fgumi compare bams` -- the same boolean full-content identity tool
 pairwise check across the full 9-release history was considered and rejected:
 the "every prior release" want is about TIMING progression (which the arm
 list above already gives, wall-time-only, matching the minibwa precedent's
-"output equivalency is out of scope" -- see CLAUDE.md's minibwa integration
-notes), and older releases' `@SQ` dictionaries are increasingly likely to
-violate `fgumi compare bams`'s header-compatibility precondition the further
-back they go. One pairwise check against the immediate predecessor is the
-question the release bless actually asks: did THIS release change behaviour.
+"output equivalency is out of scope" -- see docs/minibwa.md), and older
+releases' `@SQ` dictionaries are increasingly likely to violate
+`fgumi compare bams`'s header-compatibility precondition the further back they
+go. One pairwise check against the immediate predecessor is the question the
+release bless actually asks: did THIS release change behaviour.
 Best-effort and non-blocking -- a header mismatch is recorded, not fatal.
 
 Prewarm: cat, not shm. `align_fg_labs` excludes index load from the timed

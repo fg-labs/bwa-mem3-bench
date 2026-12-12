@@ -147,10 +147,11 @@ def _has_upstream_baseline(arch: str) -> bool:
 
 BASELINE_ARCHS = [a for a in ARCHS if _has_upstream_baseline(a)]
 ARM_ARCHS = [a for a in ARCHS if CONFIG.archs[a].platform == ARM_PLATFORM]
-# Archs the minibwa probe runs on (private/minibwa-bench branch only). Drops
-# m7i, which exists in full_archs only for meth-FMI memory headroom — minibwa
-# has no meth path. Every other arch in the user's selection is kept so
-# per-SIMD differences stay visible.
+# Archs the minibwa probe runs on. Drops m7i, which exists in full_archs only
+# for meth-FMI memory headroom; the standard `minibwa` target runs no meth
+# sample (minibwa's `--meth` path runs via `_fast_minibwa_targets()` and the
+# sim-meth accuracy arms instead). Every other arch in the user's selection is
+# kept so per-SIMD differences stay visible.
 MINIBWA_ARCHS = [a for a in ARCHS if a != "m7i"]
 # Pinned lh3/minibwa SHA (canonical source: docker/build-arg-defaults.env).
 # minibwa cache outputs live under `minibwa/<MINIBWA_SHA>/...`, so they are
@@ -319,11 +320,10 @@ def _accuracy_targets(samples: list, reps: int) -> list:
       - baseline: the primary (non-genomic) arm only — bwa-mem2 upstream for
         non-meth, bwameth for meth.
       - minibwa: every primary (non-genomic) arm, meth included. On meth samples
-        minibwa is the naive 4-letter aligner (no bisulfite mode): it aligns the
-        EM-seq reads against the plain DNA index and is scored on placement +
-        variant representation (methylation correlation is NA — no XM tags), so
-        the meth comparison has all four arms (minibwa / bwameth / D3-collapsed /
-        D3-genomic). The genomic D3 arm is a re-scored sibling sample, so it
+        minibwa runs `map --meth` against its `.meth.mbw` BS-seq index and is
+        scored on placement + variant representation (methylation correlation
+        is NA — minibwa emits no XM tags), so the meth comparison has all four
+        arms (minibwa / bwameth / D3-collapsed / D3-genomic). The genomic D3 arm is a re-scored sibling sample, so it
         carries only the fg-labs output — baseline and minibwa would be byte-for-
         byte identical to the collapsed arm's.
     Requesting one of the eval rule's three outputs pulls the whole rule.
@@ -1039,8 +1039,11 @@ rule minibwa:
       - every non-meth bench sample, REPS each, all non-meth archs: wgs-5M +
         wes-5M (standard PE), panel-agilent-qxt-5M (hybrid panel), hic-1M (Hi-C PE),
         and sbx-1M (Roche SBX single-end). Together these give minibwa a row
-        against bwa-mem3/bwa-mem2 on every dataset it can align. The meth
-        samples are excluded — minibwa has no bisulfite path.
+        against bwa-mem3/bwa-mem2 on every non-meth dataset. The meth samples
+        are excluded by the explicit five-sample tuple below, and their m7i
+        arch is also absent from MINIBWA_ARCHS:
+        minibwa does align meth (`map --meth`, see `align_minibwa.smk`), and
+        `_fast_minibwa_targets()` and the sim-meth accuracy arms run it.
 
     Outputs are cached under `minibwa/<MINIBWA_SHA>/<sample>/<arch>/rep-<r>/`
     (aligned.minibwa.bam + benchmarks/timing.minibwa.tsv +
@@ -1067,10 +1070,10 @@ rule minibwa:
         ],
         [
             f"minibwa/{MINIBWA_SHA}/{sample}/{a}/rep-{r}/aligned.minibwa.bam"
-            # Every non-meth bench sample minibwa can align: the standard
-            # paired-end pair (wgs/wes), the hybrid panel, Hi-C PE, and Roche
-            # SBX (single-end — handled by `align_minibwa` via `_query_fastqs`).
-            # minibwa has no bisulfite path, so the meth samples are excluded.
+            # Every non-meth bench sample: the standard paired-end pair
+            # (wgs/wes), the hybrid panel, Hi-C PE, and Roche SBX (single-end —
+            # handled by `align_minibwa` via `_query_fastqs`). The explicit
+            # tuple excludes meth samples; MINIBWA_ARCHS also drops their m7i arch.
             for sample in ("wgs-5M", "wes-5M", "panel-agilent-qxt-5M", "hic-1M", "sbx-1M")
             for a in MINIBWA_ARCHS
             for r in range(1, REPS + 1)
