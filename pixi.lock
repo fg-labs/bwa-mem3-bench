@@ -10207,7 +10207,7 @@ packages:
   - pandas>=2.0
   - plotly>=6.1.1,<7
   - rich>=13
-  - boto3>=1.35
+  - boto3>=1.36
   requires_python: '>=3.11'
 - pypi: git+https://github.com/nh13/snakemake-executor-plugin-aws-batch.git?rev=ba24f2bc37e5b56e75a61320622623354fda61c8#ba24f2bc37e5b56e75a61320622623354fda61c8
   name: snakemake-executor-plugin-aws-batch

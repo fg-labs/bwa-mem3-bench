@@ -267,3 +267,18 @@ def test_delete_errors_raise_and_count_only_successes() -> None:
     # The failing key was not removed; the other was.
     assert failing not in fake.deleted
     assert "runs/old/wgs/c6a/rep-1/aligned.bam" in fake.deleted
+
+
+def test_run_recency_ignores_vs_golden_reports_rewritten_after_the_run() -> None:
+    """A provenance backfill rewrites old reports; that must not make an old run look newest."""
+    fake = _FakeS3(
+        {
+            "runs/old/s/a/rep-1/aligned.bam": (10, _ts(1)),
+            "runs/old/s/a/rep-1/compare/vs-golden.json": (1, _ts(28)),
+            "runs/new/s/a/rep-1/aligned.bam": (10, _ts(10)),
+        }
+    )
+    runs = aws_module._run_bams_by_sha(fake, "bucket")
+    assert runs["old"][0] == _ts(1).timestamp()
+    victims = _select_run_bams_to_delete(runs, golden_shas=set(), keep_latest=1)
+    assert [key for key, _ in victims] == ["runs/old/s/a/rep-1/aligned.bam"]

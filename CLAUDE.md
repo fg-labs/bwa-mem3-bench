@@ -73,7 +73,14 @@ workers), `cost`, `cleanup` (old job definitions) and `cleanup-s3`. `cleanup-s3`
 is the only thing that deletes run BAMs (the bucket lifecycle only tiers them),
 so run it after each bless; it keeps the `--keep-latest` newest runs and every
 blessed-golden SHA, previews unless `--force`, and refuses while project jobs
-are active.
+are active. It ranks runs by their newest object, ignoring `compare/vs-golden.json`,
+which the provenance backfill rewrites in place long after a run.
+
+`golden-provenance-evidence --out <jsonl>` and `backfill-golden-provenance
+--evidence <jsonl>... [--apply]` stamp historical `vs-golden.json` reports with
+the golden their coordinator logs prove they read. Gather evidence once per
+account that ran coordinators; biffix's need its member account (`sts
+assume-role` into `OrganizationAccountAccessRole`). Preview by default.
 
 ## Images and per-arch routing
 
