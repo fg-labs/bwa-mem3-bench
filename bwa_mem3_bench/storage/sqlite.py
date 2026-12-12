@@ -51,6 +51,8 @@ EXPECTED_SCHEMA_VERSION = SCHEMA_VERSION
 #              image, and nothing recorded which binary measured a cell.
 #   v13 → v14: added the arena's per-run schedule position and host-state
 #              columns (`ARENA_V14_COLUMNS`) for the paired-round schedule.
+#   v14 → v15: added comparisons.reference_sha — which golden a vs-golden
+#              comparison was made against, so Gate #2 can reject a reused one.
 # Only versions whose step needs an ALTER get a constant; v4 does not (its step
 # added a whole table).
 _SCHEMA_V1 = 1
@@ -64,6 +66,7 @@ _SCHEMA_V10 = 10
 _SCHEMA_V11 = 11
 _SCHEMA_V12 = 12
 _SCHEMA_V13 = 13
+_SCHEMA_V14 = 14
 
 # Columns v14 added to `arena`, with their SQL types, in table order.
 ARENA_V14_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -229,6 +232,10 @@ def _forward_migrate(conn: sqlite3.Connection, existing_version: int) -> None:
     # fixture stamped with a version it does not fully carry.
     if existing_version <= _SCHEMA_V13 and _table_exists(conn, "arena"):
         _add_arena_v14_columns(conn)
+    # v14 -> v15. `comparisons` exists in every schema, so no lower bound; the
+    # column guard covers a fixture stamped with a version it does not carry.
+    if existing_version <= _SCHEMA_V14 and not _column_exists(conn, "comparisons", "reference_sha"):
+        conn.execute("ALTER TABLE comparisons ADD COLUMN reference_sha TEXT")
 
 
 def _add_arena_v14_columns(conn: sqlite3.Connection) -> None:
@@ -433,21 +440,23 @@ def upsert_comparison(  # noqa: PLR0913
     by_class_json: str,
     supp_json: str | None = None,
     placement_json: str | None = None,
+    reference_sha: str | None = None,
     commit: bool = True,
 ) -> None:
     conn.execute(
         """
         INSERT INTO comparisons
             (trial_id, kind, concordant, total, concordance_pct, by_class_json, supp_json,
-             placement_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             placement_json, reference_sha)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(trial_id, kind) DO UPDATE SET
             concordant = excluded.concordant,
             total = excluded.total,
             concordance_pct = excluded.concordance_pct,
             by_class_json = excluded.by_class_json,
             supp_json = excluded.supp_json,
-            placement_json = excluded.placement_json
+            placement_json = excluded.placement_json,
+            reference_sha = excluded.reference_sha
         """,
         (
             trial_id,
@@ -458,6 +467,7 @@ def upsert_comparison(  # noqa: PLR0913
             by_class_json,
             supp_json,
             placement_json,
+            reference_sha,
         ),
     )
     if commit:

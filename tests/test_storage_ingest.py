@@ -160,6 +160,33 @@ def test_ingest_vs_default_comparison(db_path: Path, tmp_path: Path) -> None:
     conn.close()
 
 
+def test_ingest_records_the_golden_a_vs_golden_comparison_used(
+    db_path: Path, tmp_path: Path
+) -> None:
+    """`reference_sha` in a compare JSON is stored; a legacy JSON without it stores NULL."""
+    sha = "fed9876"
+    for rep, extra in ((1, {"reference_sha": "goldsha"}), (2, {})):
+        rep_dir = tmp_path / sha / "wgs-5M" / "c6a" / f"rep-{rep}"
+        (rep_dir / "benchmarks").mkdir(parents=True)
+        (rep_dir / "compare").mkdir(parents=True)
+        (rep_dir / "benchmarks" / "timing.tsv").write_text(
+            _TIMING_HEADER + "\n"
+            "9.100\t0:00:09\t1024.50\t2048.00\t900.00\t950.00\t200.75\t50.25\t380.00\t40.10\n"
+        )
+        (rep_dir / "compare" / "vs-golden.json").write_text(
+            json.dumps({"total_reads": 10, "concordant": 10, "concordance_pct": 100.0, **extra})
+        )
+
+    conn = connect(db_path)
+    assert ingest_run(conn, runs_root=tmp_path, fg_labs_sha=sha) == _TWO_REPS
+    rows = conn.execute(
+        "SELECT t.rep, c.reference_sha FROM comparisons c JOIN trials t ON t.id = c.trial_id"
+        " ORDER BY t.rep"
+    ).fetchall()
+    assert rows == [(1, "goldsha"), (2, None)]
+    conn.close()
+
+
 def test_ingest_vs_x86_comparison(db_path: Path, tmp_path: Path) -> None:
     """An ARM cell's `compare/vs-x86.json` ingests, and supplies `reads_processed`.
 

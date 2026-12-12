@@ -491,8 +491,16 @@ rule compare_vs_golden:
         mem_mb = COMPARE_MEM_MB,
     params:
         tag_policy_args = lambda wc: _tag_policy_args(wc.sample, "vs_golden"),
+        # Recorded in the report so Gate #2 can tell this comparison from one
+        # reused from an earlier golden (see bwa_mem3_bench.compare_provenance).
+        golden_ref_sha = GOLDEN_REF_SHA,
     shell:
         r"""
         mkdir -p $(dirname {output.json})
-        compare-bams --query {input.query} --baseline {input.golden} --out {output.json} {params.tag_policy_args}
+        # compare-bams writes `<json>.unstamped`; the stamp step adds the golden SHA,
+        # writes {output.json} and removes the intermediate (also on failure, via trap).
+        trap 'rm -f {output.json}.unstamped' EXIT
+        compare-bams --query {input.query} --baseline {input.golden} --out {output.json}.unstamped {params.tag_policy_args}
+        python3 -m bwa_mem3_bench.compare_provenance --src {output.json}.unstamped \
+            --dest {output.json} --reference-sha {params.golden_ref_sha}
         """

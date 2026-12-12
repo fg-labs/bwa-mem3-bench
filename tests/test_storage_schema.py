@@ -794,3 +794,26 @@ def test_v13_db_migrates_to_v14_adding_the_arena_host_state_columns(db_path: Pat
         (20.0, None, None)
     ]
     conn.close()
+
+
+def test_v14_db_migrates_to_v15_adding_comparison_reference_sha(db_path: Path) -> None:
+    """A v14 DB gains comparisons.reference_sha; existing rows keep NULL (provenance unknown)."""
+    conn = connect(db_path)
+    conn.execute("INSERT INTO runs(fg_labs_sha, status) VALUES ('old', 'complete')")
+    conn.execute("INSERT INTO trials(fg_labs_sha, sample, arch, rep) VALUES ('old', 's', 'a', 1)")
+    conn.execute(
+        "INSERT INTO comparisons(trial_id, kind, concordance_pct) VALUES (1, 'vs-golden', 99.0)"
+    )
+    conn.execute("ALTER TABLE comparisons DROP COLUMN reference_sha")
+    conn.execute("PRAGMA user_version = 14")
+    conn.commit()
+    conn.close()
+
+    conn = connect(db_path)
+    assert "reference_sha" in _columns(conn, "comparisons")
+    (ver,) = conn.execute("PRAGMA user_version").fetchone()
+    assert ver == EXPECTED_SCHEMA_VERSION
+    assert conn.execute("SELECT concordance_pct, reference_sha FROM comparisons").fetchall() == [
+        (99.0, None)
+    ]
+    conn.close()

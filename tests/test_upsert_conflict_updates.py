@@ -183,6 +183,7 @@ CASES: tuple[UpsertCase, ...] = (
             "by_class_json": '{"a": 1}',
             "supp_json": '{"supp_total": 1}',
             "placement_json": '{"relocated": 1}',
+            "reference_sha": "golden-a",
         },
         second={
             "concordant": 995,
@@ -191,6 +192,7 @@ CASES: tuple[UpsertCase, ...] = (
             "by_class_json": '{"a": 2}',
             "supp_json": '{"supp_total": 2}',
             "placement_json": '{"relocated": 2}',
+            "reference_sha": "golden-b",
         },
     ),
     UpsertCase(

@@ -109,11 +109,15 @@ def _seed_multi(  # noqa: PLR0913 — a fixture builder; each axis is exercised
     new_variant: str | None = None,
     prev_variant: str | None = None,
     golden_reps: set[int] | None = None,
+    golden_reference: str | None | dict[int, str | None] = None,
+    golden_pcts: dict[int, float] | None = None,
 ) -> None:
     """Seed multi-rep wall_seconds for one (sample, arch) cell on each SHA.
 
     ``golden_reps`` names the new-SHA reps that get a vs-golden comparison
-    (default: every rep).
+    (default: every rep). ``golden_reference`` is the golden SHA each of those
+    comparisons records (or a per-rep mapping); ``None`` seeds legacy comparisons
+    that record none. ``golden_pcts`` overrides ``golden_pct`` per rep.
     """
     conn = connect(db)
     upsert_run(conn, fg_labs_sha="new", status="complete")
@@ -160,14 +164,20 @@ def _seed_multi(  # noqa: PLR0913 — a fixture builder; each axis is exercised
         )
         if golden_reps is not None and rep not in golden_reps:
             continue
+        pct = (golden_pcts or {}).get(rep, golden_pct)
         upsert_comparison(
             conn,
             trial_id=trial_id,
             kind="vs-golden",
-            concordant=int(golden_pct * 100),
+            concordant=int(pct * 100),
             total=10000,
-            concordance_pct=golden_pct,
+            concordance_pct=pct,
             by_class_json=json.dumps({}),
+            reference_sha=(
+                golden_reference.get(rep)
+                if isinstance(golden_reference, dict)
+                else golden_reference
+            ),
         )
     conn.close()
 
@@ -223,7 +233,7 @@ def test_gate2_summary_is_printed_when_it_passes(tmp_path: Path) -> None:
     ok, report = check_regression(db_path=db, new_sha="new", prev_sha="old", golden_ref_sha="old")
     assert ok is True
     assert "## Gate #2 — vs golden" in report
-    assert "1 cells, 3 compares, min concordance 99.9999%." in report
+    assert "1 cell, 3 compares, min concordance 99.9999%." in report
 
 
 def test_gate2_fails_closed_when_an_expected_golden_has_no_comparisons(tmp_path: Path) -> None:
@@ -233,7 +243,7 @@ def test_gate2_fails_closed_when_an_expected_golden_has_no_comparisons(tmp_path:
     ok, report = check_regression(db_path=db, new_sha="new", prev_sha="old", golden_ref_sha="old")
     assert ok is False
     assert "# Regression gate: FAIL" in report
-    assert "no vs-golden comparisons for `new`" in report
+    assert "no vs-golden comparisons against golden `old` for `new`" in report
 
 
 def test_gate2_without_a_golden_ref_does_not_fail_on_missing_comparisons(tmp_path: Path) -> None:
@@ -253,6 +263,128 @@ def test_gate2_fails_closed_on_a_rep_missing_its_comparison(tmp_path: Path) -> N
     assert ok is False
     assert "## Gate #2 failures — missing vs-golden comparisons" in report
     assert "| wgs-5M | c6a | 1 |" in report
+
+
+def test_gate2_fails_on_comparisons_made_against_a_different_golden(tmp_path: Path) -> None:
+    """A comparison that records another golden cannot vouch for the requested one."""
+    db = tmp_path / "b.db"
+    _seed_multi(db, **_FLAT, golden_reference="older")
+    _add_graded_sim_meth(db)
+    ok, report = check_regression(db_path=db, new_sha="new", prev_sha="old", golden_ref_sha="old")
+    assert ok is False
+    assert "no vs-golden comparisons against golden `old`" in report
+    assert "| wgs-5M | c6a | 3 | older |" in report
+    assert "nan" not in report
+
+
+def test_gate2_passes_comparisons_that_record_the_requested_golden(tmp_path: Path) -> None:
+    """Recorded provenance that matches the golden passes with no unverified warning."""
+    db = tmp_path / "b.db"
+    _seed_multi(db, **_FLAT, golden_reference="old")
+    _add_graded_sim_meth(db)
+    ok, report = check_regression(db_path=db, new_sha="new", prev_sha="old", golden_ref_sha="old")
+    assert ok is True
+    assert "**WARNING:**" not in report
+    assert "## Gate #2 failures" not in report
+
+
+def test_gate2_accepts_legacy_comparisons_without_provenance_but_warns(tmp_path: Path) -> None:
+    """Comparisons written before provenance was recorded still count, flagged unverified."""
+    db = tmp_path / "b.db"
+    _seed_multi(db, **_FLAT, golden_reference=None)
+    _add_graded_sim_meth(db)
+    ok, report = check_regression(db_path=db, new_sha="new", prev_sha="old", golden_ref_sha="old")
+    assert ok is True
+    assert "**WARNING:** 3 of 3 vs-golden compares (1 cell) record no golden" in report
+    assert "--forcerun compare_vs_golden" in report
+
+
+def test_gate2_judges_each_rep_of_a_mixed_cell_by_its_own_provenance(tmp_path: Path) -> None:
+    """A wrong-golden rep is treated as missing and kept out of the concordance summary."""
+    db = tmp_path / "b.db"
+    _seed_multi(
+        db,
+        **_FLAT,
+        golden_reference={1: "old", 2: None, 3: "older"},
+        golden_pcts={3: 90.0},
+    )
+    _add_graded_sim_meth(db)
+    ok, report = check_regression(db_path=db, new_sha="new", prev_sha="old", golden_ref_sha="old")
+    assert ok is False
+    assert "1 cell, 2 compares, min concordance 99.9999%." in report
+    assert "| wgs-5M | c6a | 1 | older |" in report
+    assert "**WARNING:** 1 of 2 vs-golden compares (1 cell) record no golden" in report
+    assert "## Concordance failures" not in report
+
+
+def test_gate2_ignores_a_wrong_golden_comparison_the_golden_does_not_hold(tmp_path: Path) -> None:
+    """A stale comparison on a cell outside the requested golden is not gated: the workflow
+    never asks for that cell under this golden, so no re-run could clear it."""
+    db = tmp_path / "b.db"
+    _seed_multi(db, **_FLAT, golden_reference="old")
+    _add_graded_sim_meth(db)
+    conn = connect(db)
+    trial_id = upsert_trial(
+        conn,
+        fg_labs_sha="new",
+        sample="wes-5M",
+        arch="c6a",
+        rep=1,
+        wall_seconds=1.0,
+        max_rss_mb=1.0,
+        cpu_time=1.0,
+        io_read_mb=1.0,
+        io_write_mb=1.0,
+        mean_load=1.0,
+        reads_processed=1,
+        instance_type=None,
+        availability_zone=None,
+        spot_price=None,
+        status="ok",
+    )
+    upsert_comparison(
+        conn,
+        trial_id=trial_id,
+        kind="vs-golden",
+        concordant=1,
+        total=100,
+        concordance_pct=1.0,
+        by_class_json="{}",
+        reference_sha="older",
+    )
+    conn.close()
+    ok, report = check_regression(db_path=db, new_sha="new", prev_sha="old", golden_ref_sha="old")
+    assert ok is True, report
+    assert "older" not in report
+
+
+def test_gate2_accepts_a_comparison_stamped_with_the_canonical_sha_of_an_alias(
+    tmp_path: Path,
+) -> None:
+    """`submit` stamps an aliased golden's canonical SHA; the gate given the alias accepts it."""
+    alias = "e722ed06dd71d0186c401ce2f0e163d32b0a7ad7"
+    canonical = "394f8f8110f7d15be7ef2ca38c335590aa1e0284"
+    db = tmp_path / "b.db"
+    _seed_multi(db, **_FLAT, golden_reference=canonical)
+    conn = connect(db)
+    upsert_run(conn, fg_labs_sha=alias, status="complete")
+    conn.close()
+    _add_cell(db, sha=alias, sample="wgs-5M")
+    _add_graded_sim_meth(db)
+    ok, report = check_regression(db_path=db, new_sha="new", prev_sha="old", golden_ref_sha=alias)
+    assert ok is True, report
+    assert "## Gate #2 failures" not in report
+
+
+def test_concordance_threshold_applies_to_recorded_comparisons_without_a_golden_ref(
+    tmp_path: Path,
+) -> None:
+    """Without `--golden-ref-sha`, a stamped comparison below threshold still fails the gate."""
+    db = tmp_path / "b.db"
+    _seed_multi(db, **_FLAT, golden_reference="anything", golden_pct=99.0)
+    ok, report = check_regression(db_path=db, new_sha="new", prev_sha="old")
+    assert ok is False
+    assert "## Concordance failures" in report
 
 
 def _add_cell(db: Path, *, sha: str, sample: str, arch: str = "c6a", reps: int = 3) -> None:

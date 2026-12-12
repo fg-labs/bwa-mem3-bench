@@ -106,6 +106,12 @@ nothing else:
   MAPQ >= 20: 203 -> 84 ppm), not because the arms are comparable.
 - **Gate #2 — vs-golden:** concordance against the previous blessed release
   (`--golden-ref-sha`); requires `>= 99.999%` on every golden-backed cell.
+  Each comparison records the golden it was made against (`reference_sha`). One
+  recording a different golden (an alias's canonical SHA counts as the same) was
+  reused from an earlier submit, so on a cell the golden holds it counts as
+  missing and fails the gate; re-run it with `--forcerun compare_vs_golden`.
+  Comparisons from before this was recorded carry none; they still count, under a
+  warning that they are unverified.
 - **Gate #3 — thread scaling:** pipeline efficiency across the thread ladder.
 
 The candidate's `release-allowances.yaml` entry is written **late** (step 7),
