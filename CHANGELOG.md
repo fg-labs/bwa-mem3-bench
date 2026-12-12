@@ -135,6 +135,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with no evidence. A golden name that is not a SHA now fails the scan
   rather than silently dropping its comparisons.
 
+- **The CDK stack declares the cross-account image pull grant.** A pull grant set
+  by hand on the `bwa-mem3-bench` ECR repository was deleted by a later deploy,
+  so another account's runs could not pull the images. Both repositories now get
+  a pull-only grant for each account in the `pull_account_ids` context, which
+  synth now requires (in the gitignored `cdk/cdk.context.json`, or `-c`), so a
+  deploy from a checkout without it fails instead of deleting the grant. Set it
+  to `""` when no other account pulls the images.
+
 - **`aws cleanup-s3` no longer counts `compare/vs-golden.json` when ranking runs
   by recency.** The provenance backfill rewrites those reports in old runs; counting
   the rewrite would have ranked months-old runs as newest and deleted the BAMs of

@@ -36,7 +36,10 @@ release bless, follow `docs/RELEASE.md` (`bless-release` runs its preflight).
 
 1. `cd cdk && cdk deploy --all` (once). It creates the account's GitHub OIDC
    provider; don't also create one by hand or the deploy fails with
-   `EntityAlreadyExists`.
+   `EntityAlreadyExists`. Synth and deploy require `pull_account_ids` (the
+   accounts that pull the images, biffix's included) in the gitignored
+   `cdk/cdk.context.json`; `""` means none, and then the deploy removes any
+   existing cross-account pull grant.
 2. `upload-data --what all` (once per sample).
 3. `pixi run render-profile` whenever `cdk/outputs.json` changes; writes the
    gitignored `workflow/profiles/aws-batch/config.yaml`.

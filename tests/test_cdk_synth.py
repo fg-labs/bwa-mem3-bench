@@ -35,14 +35,23 @@ EXPECTED_ARENA_QUEUE_COUNT = 2
 EXPECTED_OIDC_SUBJECT = "repo:fg-labs/bwa-mem3-bench:environment:image-build"
 
 
-def _synth(out_dir: Path) -> None:
-    """Invoke `python app.py` from the cdk dir with CDK_OUTDIR override."""
+def _synth(
+    out_dir: Path, context: dict[str, object] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Invoke `python app.py` from the cdk dir with CDK_OUTDIR override.
+
+    ``context`` reaches the app as the CDK CLI passes it: through CDK_CONTEXT_JSON.
+    It defaults to no pull accounts, which the app requires to be stated.
+    """
     env = {**os.environ, "CDK_OUTDIR": str(out_dir)}
-    subprocess.run(
+    env["CDK_CONTEXT_JSON"] = json.dumps({"pull_account_ids": ""} if context is None else context)
+    return subprocess.run(
         ["python", "app.py"],
         cwd=CDK_DIR,
         check=True,
         env=env,
+        capture_output=True,
+        text=True,
     )
 
 
@@ -322,3 +331,72 @@ def test_golden_bams_move_to_glacier_ir_and_never_expire(tmp_path: Path) -> None
         ):
             assert "ExpirationInDays" not in rule, rule["Id"]
             assert "ExpirationDate" not in rule, rule["Id"]
+
+
+_PULL_ACTIONS = {
+    "ecr:BatchGetImage",
+    "ecr:GetDownloadUrlForLayer",
+    "ecr:BatchCheckLayerAvailability",
+}
+
+
+def _repository_policies(out_dir: Path) -> dict[str, object]:
+    template = json.loads((out_dir / "BwaMem3BenchStorage.template.json").read_text())
+    return {
+        r["Properties"]["RepositoryName"]: r["Properties"].get("RepositoryPolicyText")
+        for r in template["Resources"].values()
+        if r["Type"] == "AWS::ECR::Repository"
+    }
+
+
+def test_both_repositories_grant_pull_only_to_the_configured_accounts(tmp_path: Path) -> None:
+    """A hand-set grant is deleted by the next deploy; the stack must declare it."""
+    out_dir = tmp_path / "cdk.out"
+    accounts = ["111111111111", "222222222222"]
+    _synth(out_dir, {"pull_account_ids": ",".join(accounts)})
+    policies = _repository_policies(out_dir)
+    assert set(policies) == {"bwa-mem3-bench", "bwa-mem3-bench-base"}
+    for name, policy in policies.items():
+        assert isinstance(policy, dict), name
+        statements = policy["Statement"]
+        granted = [json.dumps(s["Principal"]["AWS"]) for s in statements]
+        assert len(granted) == len(accounts), name
+        for account in accounts:
+            assert sum(account in principal for principal in granted) == 1, (name, account)
+        for statement in statements:
+            assert statement["Effect"] == "Allow"
+            assert set(statement["Action"]) == _PULL_ACTIONS, name
+
+
+def test_list_form_of_pull_accounts_grants_the_same(tmp_path: Path) -> None:
+    out_dir = tmp_path / "cdk.out"
+    _synth(out_dir, {"pull_account_ids": ["111111111111", "111111111111"]})
+    for policy in _repository_policies(out_dir).values():
+        assert isinstance(policy, dict)
+        assert len(policy["Statement"]) == 1, "a repeated account is granted once"
+        assert "111111111111" in json.dumps(policy["Statement"])
+
+
+def test_explicitly_empty_pull_accounts_synth_no_policy_and_warn(tmp_path: Path) -> None:
+    out_dir = tmp_path / "cdk.out"
+    _synth(out_dir, {"pull_account_ids": ""})
+    assert all(policy is None for policy in _repository_policies(out_dir).values())
+    metadata = (out_dir / "BwaMem3BenchStorage.metadata.json").read_text()
+    assert "pull_account_ids is empty" in metadata
+
+
+@pytest.mark.parametrize(
+    ("context", "message"),
+    [
+        ({}, "pull_account_ids is not set"),
+        ({"pull_account_ids": "not-an-account"}, "must be 12-digit AWS account IDs"),
+        ({"pull_account_ids": "\u0661" * 12}, "must be 12-digit AWS account IDs"),
+    ],
+)
+def test_pull_accounts_must_be_set_to_account_ids(
+    tmp_path: Path, context: dict[str, object], message: str
+) -> None:
+    """Unset fails rather than deploying a stack that deletes the grant."""
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        _synth(tmp_path / "cdk.out", context)
+    assert message in exc.value.stderr

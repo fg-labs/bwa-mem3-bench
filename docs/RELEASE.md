@@ -272,6 +272,12 @@ The release matrix can also run as a biffix workflow instead of through
 biffix bypasses `cli submit`, the params below set everything `submit` would
 have set, `reps` and `archs` included.
 
+**Image access.** biffix runs in its own AWS account and pulls the bench images
+across accounts, so that account must be in the CDK `pull_account_ids` context
+(see `cdk/app.py`). If a submit is refused with `ecr:BatchGetImage ... no
+resource-based policy allows`, the grant is missing: redeploy the storage stack
+with the account set.
+
 **Register the workflow** from a clean checkout of `main` whenever `main` has
 moved since the last registration. A redeployed biffix starts with no registered
 versions, so check `biffix workflows list` before reusing a version id.

@@ -69,6 +69,7 @@ class StorageStack(cdk.Stack):
         project_name: str,
         bucket_name: str | None = None,
         ecr_name: str | None = None,
+        pull_account_ids: tuple[str, ...] = (),
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -250,6 +251,18 @@ class StorageStack(cdk.Stack):
                 ),
             ],
         )
+
+        # Cross-account pull for the accounts that run the benchmark from these
+        # images (e.g. a separate workflow-runner deployment). Declared here, not
+        # set by hand: a hand-set repository policy is deleted by the next
+        # deploy that touches the repository, which is how one was lost before.
+        # Pull-only, and only for the listed accounts. The IDs come from the
+        # required `pull_account_ids` context (see cdk/app.py).
+        # Both repos, matching the hand-set grants this replaces (the base repo
+        # kept its own after the benchmark repo's was deleted).
+        for repo in (self.ecr_repo, self.base_ecr_repo):
+            for account_id in pull_account_ids:
+                repo.grant_pull(iam.AccountPrincipal(account_id))
 
         # ── GitHub OIDC identity provider (account-level, shared) ────────────
         # Declared here because the account had none and no human can add one:
