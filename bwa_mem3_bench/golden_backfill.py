@@ -30,7 +30,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
 from bwa_mem3_bench.compare_provenance import render_stamped_report
-from bwa_mem3_bench.golden import _GOLDEN_SHA_RE
+from bwa_mem3_bench.golden import GOLDEN_VARIANT_SUFFIX
 from bwa_mem3_bench.storage import REFERENCE_SHA_KEY
 
 EVIDENCE_KEY = "reference_sha_evidence"
@@ -54,6 +54,12 @@ EVIDENCE_FILTER_TERMS = (
 )
 EVIDENCE_FILTER = " ".join(f'?"{term}"' for term in EVIDENCE_FILTER_TERMS)
 
+# A golden's directory name under `golden/fg-labs-`: a SHA, optionally with a
+# `-<build_variant>` suffix as `golden._GOLDEN_SHA_RE` allows. Unlike that
+# pattern it also accepts an abbreviated SHA (7 hex, git's shortest, and up),
+# because one historical golden is stored under an 8-hex name
+# (`fg-labs-9dd30dd0/`) and runs compared against it.
+_GOLDEN_NAME_RE = re.compile(rf"[0-9a-f]{{7,40}}{GOLDEN_VARIANT_SUFFIX}")
 _RULE_RE = re.compile(r"^\s*(?:local)?rule \S+:\s*$")
 _JOBID_RE = re.compile(r"^\s*jobid: (\d+)\s*$")
 _FINISHED_RE = re.compile(r"^\s*Finished job(?:id:)? (\d+)\b")
@@ -127,8 +133,11 @@ def parse_coordinator_log(
     :param log_stream: the stream's name, recorded as evidence.
     :param account: the AWS account the stream lives in, recorded as evidence.
     :returns: one job per scheduled vs-golden comparison, in jobid order.
+    :raises ValueError: if a comparison reads a golden whose directory name is not
+        a (possibly abbreviated) SHA. Dropping it would hide a job that could
+        contradict another's claim to a report, so the scan stops instead.
     """
-    golden_re = re.compile(rf"s3://{re.escape(bucket)}/golden/fg-labs-({_GOLDEN_SHA_RE.pattern})/")
+    golden_re = re.compile(rf"s3://{re.escape(bucket)}/golden/fg-labs-([^/\s]+)/")
     output_re = re.compile(
         rf"^\s*output: s3://{re.escape(bucket)}/(runs/\S+/compare/vs-golden\.json)"
     )
@@ -150,7 +159,13 @@ def parse_coordinator_log(
         if stripped.startswith("input:"):
             golden = golden_re.search(message)
             if golden:
-                block["golden"] = golden.group(1)
+                name = golden.group(1)
+                if not _GOLDEN_NAME_RE.fullmatch(name):
+                    raise ValueError(
+                        f"{log_stream}: golden directory 'golden/fg-labs-{name}/' is not a"
+                        " SHA; refusing to drop the comparison that reads it"
+                    )
+                block["golden"] = name
         elif stripped.startswith("output:"):
             output = output_re.match(message)
             if output:
