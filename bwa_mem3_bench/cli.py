@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None) -> None:
                 "cost": aws_module.cost,
                 "cleanup": aws_module.cleanup,
                 "cleanup-s3": aws_module.cleanup_s3,
+                "golden-provenance-evidence": aws_module.golden_provenance_evidence,
+                "backfill-golden-provenance": aws_module.backfill_golden_provenance,
             },
         },
         argv=argv if argv is not None else sys.argv[1:],

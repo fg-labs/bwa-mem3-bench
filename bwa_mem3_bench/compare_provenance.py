@@ -19,12 +19,26 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import defopt
 
 from bwa_mem3_bench.storage import REFERENCE_SHA_KEY
 
-__all__ = ["REFERENCE_SHA_KEY", "stamp_reference_sha"]
+__all__ = ["REFERENCE_SHA_KEY", "render_stamped_report", "stamp_reference_sha"]
+
+
+def render_stamped_report(report: dict[str, Any], reference_sha: str) -> str:
+    """``report`` serialized as a stamped report file, with ``reference_sha`` recorded.
+
+    The one place that decides how a stamped report is written, shared by the
+    workflow's stamp and the historical backfill (`bwa_mem3_bench.golden_backfill`).
+
+    :raises ValueError: if ``reference_sha`` is empty.
+    """
+    if not reference_sha:
+        raise ValueError("reference_sha must be non-empty")
+    return json.dumps({**report, REFERENCE_SHA_KEY: reference_sha}, indent=2) + "\n"
 
 
 def stamp_reference_sha(*, src: Path, dest: Path, reference_sha: str) -> None:
@@ -46,13 +60,13 @@ def stamp_reference_sha(*, src: Path, dest: Path, reference_sha: str) -> None:
     report = json.loads(src.read_text())
     if not isinstance(report, dict):
         raise ValueError(f"{src} does not hold a JSON object")
-    report[REFERENCE_SHA_KEY] = reference_sha
+    text = render_stamped_report(report, reference_sha)
     # A uniquely named sibling, so it can never be ``src`` (e.g. ``<dest>.tmp``).
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w") as out:
-            out.write(json.dumps(report, indent=2) + "\n")
+            out.write(text)
         tmp.replace(dest)
     except BaseException:
         tmp.unlink(missing_ok=True)

@@ -74,7 +74,7 @@ constructs = ">=10.0,<11"
 
 [pypi-dependencies]
 bwa_mem3_bench = { path = ".", editable = true }
-boto3 = ">=1.35"
+boto3 = ">=1.36"
 rich = ">=13"
 
 [environments]

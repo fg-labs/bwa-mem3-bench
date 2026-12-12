@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sys
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 import boto3
+from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
 from rich.console import Console
 from rich.table import Table
 
-from bwa_mem3_bench import REPO_ROOT, aws_config
+from bwa_mem3_bench import REPO_ROOT, aws_config, golden_backfill
 from bwa_mem3_bench.commands._run import run_cmd
 
 _cfg = aws_config.load()
@@ -337,11 +343,16 @@ def _golden_shas(s3: Any, bucket: str) -> set[str]:
     return shas
 
 
+_GOLDEN_REPORT_SUFFIX = "/compare/vs-golden.json"
+
+
 def _run_bams_by_sha(s3: Any, bucket: str) -> dict[str, tuple[float, list[tuple[str, int]]]]:
     """Map each ``runs/<sha>/`` to its (newest-object-epoch, [(bam_key, size)]).
 
     The timestamp is the max ``LastModified`` over the run's objects, used to
-    rank runs by recency; the key list is restricted to the BAM artifacts.
+    rank runs by recency, excluding ``compare/vs-golden.json`` reports, which the
+    provenance backfill rewrites long after the run; the key list is restricted
+    to the BAM artifacts.
     """
     paginator = s3.get_paginator("list_objects_v2")
     # Enumerate the immediate run-SHA subprefixes, paginating so a bucket with
@@ -357,7 +368,11 @@ def _run_bams_by_sha(s3: Any, bucket: str) -> dict[str, tuple[float, list[tuple[
         bams: list[tuple[str, int]] = []
         for page in paginator.paginate(Bucket=bucket, Prefix=f"runs/{sha}/"):
             for obj in page.get("Contents", []):
-                newest = max(newest, obj["LastModified"].timestamp())
+                # `aws backfill-golden-provenance` rewrites old runs' vs-golden
+                # reports in place; counting those writes would rank a months-old
+                # run as the newest and send a recent run's BAMs to deletion.
+                if not obj["Key"].endswith(_GOLDEN_REPORT_SUFFIX):
+                    newest = max(newest, obj["LastModified"].timestamp())
                 if obj["Key"].endswith(_BAM_SUFFIXES):
                     bams.append((obj["Key"], int(obj["Size"])))
         out[sha] = (newest, bams)
@@ -472,3 +487,276 @@ def cleanup_s3(
         )
         sys.exit(1)
     _console.print(f"[green]deleted {deleted} objects ({total_gb:.1f} GB freed)[/green]")
+
+
+# Coordinator log-stream prefixes: the bench's own Batch coordinator, and
+# biffix's in its member account. biffix registers a fresh job definition per
+# run (`biffix-benchmarks-coordinator-rt-<run>/default/<id>`), so its prefix has
+# no trailing slash. Run `golden-provenance-evidence` once with each account's
+# credentials.
+_COORDINATOR_STREAM_PREFIXES = ("bwa-mem3-bench-coordinator/", "biffix-benchmarks-coordinator")
+_BATCH_LOG_GROUP = "/aws/batch/job"
+_EVIDENCE_WORKERS = 8
+_REPORT_READ_WORKERS = 16
+
+
+def _coordinator_streams(logs_client: Any, prefix: str) -> list[str]:
+    """Names of the log streams under ``prefix``."""
+    streams: list[str] = []
+    paginator = logs_client.get_paginator("describe_log_streams")
+    for page in paginator.paginate(logGroupName=_BATCH_LOG_GROUP, logStreamNamePrefix=prefix):
+        streams.extend(stream["logStreamName"] for stream in page.get("logStreams", []))
+    return sorted(streams)
+
+
+def _stream_events(logs_client: Any, stream: str) -> list[tuple[int, str]]:
+    """The events of ``stream`` that match `golden_backfill.EVIDENCE_FILTER`, oldest first."""
+    events: list[tuple[int, str]] = []
+    paginator = logs_client.get_paginator("filter_log_events")
+    for page in paginator.paginate(
+        logGroupName=_BATCH_LOG_GROUP,
+        logStreamNames=[stream],
+        filterPattern=golden_backfill.EVIDENCE_FILTER,
+    ):
+        events.extend((e["timestamp"], e["message"]) for e in page.get("events", []))
+    return events
+
+
+def golden_provenance_evidence(
+    *,
+    out: Path,
+    bucket: str = "",
+    stream_prefixes: list[str] = list(_COORDINATOR_STREAM_PREFIXES),  # noqa: B006
+) -> None:
+    """Record, from coordinator logs, which golden each past vs-golden comparison read.
+
+    Reads the Batch coordinator log streams visible to the current credentials and
+    writes one JSON line per scheduled vs-golden comparison job (its bucket,
+    output key, golden SHA, account, stream, jobid and run window; unfinished
+    jobs have no finish time). Reads only; run it once per account that ran
+    coordinators, then pass every output to `aws backfill-golden-provenance`.
+    Any stream that cannot be read fails the command, since a partial evidence
+    file would hide jobs that could contradict a proof.
+
+    :param out: JSONL file to write.
+    :param bucket: the bench bucket; defaults to the configured one.
+    :param stream_prefixes: coordinator log-stream name prefixes to scan.
+    """
+    bucket = bucket or _cfg.bucket
+    account = _account()
+    logs_client = boto3.client(
+        "logs",
+        region_name=_REGION,
+        config=BotoConfig(retries={"mode": "adaptive", "max_attempts": 10}),
+    )
+    streams = [
+        stream for prefix in stream_prefixes for stream in _coordinator_streams(logs_client, prefix)
+    ]
+    _console.print(f"account {account}: {len(streams)} coordinator streams to scan")
+
+    def parse(stream: str) -> list[golden_backfill.CompareJob]:
+        return golden_backfill.parse_coordinator_log(
+            _stream_events(logs_client, stream),
+            bucket=bucket,
+            log_stream=stream,
+            account=account,
+        )
+
+    jobs: list[golden_backfill.CompareJob] = []
+    with ThreadPoolExecutor(max_workers=_EVIDENCE_WORKERS) as pool:
+        for done, found in enumerate(pool.map(parse, streams), start=1):
+            jobs.extend(found)
+            if done % 25 == 0 or done == len(streams):
+                _console.print(f"  {done}/{len(streams)} streams, {len(jobs)} comparison jobs")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(json.dumps(asdict(job)) + "\n" for job in jobs))
+    unfinished = sum(job.finished_ms is None for job in jobs)
+    _console.print(
+        f"[green]{len(jobs)} comparison jobs ({unfinished} unfinished) from account "
+        f"{account} -> {out}[/]"
+    )
+    if not jobs:
+        _console.print(
+            f"[yellow]no vs-golden comparison jobs found: check the account, the stream "
+            f"prefixes ({', '.join(stream_prefixes)}) and the bucket ({bucket})[/]"
+        )
+
+
+def _stored_golden_reports(s3: Any, bucket: str) -> list[golden_backfill.StoredReport]:
+    """Every ``runs/**/compare/vs-golden.json`` in ``bucket``."""
+    reports: list[golden_backfill.StoredReport] = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix="runs/"):
+        for obj in page.get("Contents", []):
+            if obj["Key"].endswith(_GOLDEN_REPORT_SUFFIX):
+                reports.append(
+                    golden_backfill.StoredReport(
+                        key=obj["Key"],
+                        last_modified_ms=int(obj["LastModified"].timestamp() * 1000),
+                        etag=obj["ETag"],
+                    )
+                )
+    return reports
+
+
+def _load_evidence(paths: list[Path], bucket: str) -> list[golden_backfill.CompareJob]:
+    """Read evidence JSONL files, refusing malformed lines and jobs from another bucket."""
+    jobs: list[golden_backfill.CompareJob] = []
+    for path in paths:
+        for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                job = golden_backfill.CompareJob(**json.loads(line))
+            except (ValueError, TypeError) as err:
+                raise SystemExit(f"{path}:{lineno}: not a comparison-job record: {err}") from err
+            if job.bucket != bucket:
+                raise SystemExit(
+                    f"{path}:{lineno}: evidence is for bucket {job.bucket}, not {bucket}; "
+                    f"gather evidence with --bucket {bucket}"
+                )
+            jobs.append(job)
+    return jobs
+
+
+@dataclass(frozen=True)
+class _ReportState:
+    """What a stored report records now: its golden, or why it could not be read."""
+
+    recorded: str | None = None
+    error: str | None = None
+
+
+def _read_report_state(s3: Any, bucket: str, report: golden_backfill.StoredReport) -> _ReportState:
+    try:
+        body = s3.get_object(Bucket=bucket, Key=report.key, IfMatch=report.etag)["Body"].read()
+        return _ReportState(recorded=golden_backfill.recorded_golden(body, report.key))
+    except golden_backfill.UnreadableReportError as err:
+        return _ReportState(error=str(err))
+    except ClientError as err:
+        return _ReportState(error=f"{report.key}: {err}")
+
+
+def _row_status(a: golden_backfill.Attribution, state: _ReportState) -> str:
+    """One report's status for the summary: what it records now and what the logs prove."""
+    if state.error is not None:
+        return "unreadable"
+    if state.recorded is None:
+        return a.verdict.value
+    if a.verdict is golden_backfill.Verdict.PROVEN and a.golden_sha != state.recorded:
+        return "recorded_conflict"
+    return "recorded"
+
+
+_STATUS_COLUMNS = (
+    "proven",
+    "ambiguous",
+    "no_evidence",
+    "recorded",
+    "recorded_conflict",
+    "unreadable",
+)
+
+
+def backfill_golden_provenance(
+    *, evidence: list[Path], bucket: str = "", report: Path | None = None, apply: bool = False
+) -> None:
+    """Stamp historical vs-golden reports with the golden the coordinator logs prove they used.
+
+    Attributes every stored ``vs-golden.json`` against the jobs in ``evidence``
+    (see `bwa_mem3_bench.golden_backfill.attribute`), reads each report to see
+    what it already records, and prints per run how many are ``proven`` (and
+    unstamped, so ``--apply`` would stamp them), ``ambiguous``, without evidence,
+    already ``recorded``, recorded with a golden the logs contradict
+    (``recorded_conflict``), or ``unreadable``. Only ``proven`` reports are ever
+    written; the write is conditional on the ETag seen when listing, so a report
+    rewritten meanwhile is skipped. Stamping changes a report's LastModified, so
+    re-running the preview afterwards shows those reports as ``recorded``.
+
+    :param evidence: JSONL files from `aws golden-provenance-evidence`.
+    :param bucket: the bench bucket; defaults to the configured one.
+    :param report: optional TSV of every report's attribution and status.
+    :param apply: write the stamps; without it this only previews.
+    """
+    bucket = bucket or _cfg.bucket
+    jobs = _load_evidence(evidence, bucket)
+    s3 = _s3()
+    attributions = golden_backfill.attribute(_stored_golden_reports(s3, bucket), jobs)
+    with ThreadPoolExecutor(max_workers=_REPORT_READ_WORKERS) as pool:
+        states = list(pool.map(lambda a: _read_report_state(s3, bucket, a.report), attributions))
+    statuses = [_row_status(a, state) for a, state in zip(attributions, states, strict=True)]
+
+    per_run: dict[str, Counter[str]] = defaultdict(Counter)
+    goldens: dict[str, set[str]] = defaultdict(set)
+    for a, status in zip(attributions, statuses, strict=True):
+        run = a.report.key.split("/")[1]
+        per_run[run][status] += 1
+        if a.golden_sha:
+            goldens[run].add(a.golden_sha)
+    table = Table(title=f"vs-golden provenance in s3://{bucket}")
+    for column in ("run", *_STATUS_COLUMNS, "goldens"):
+        table.add_column(column)
+    for run, counts in sorted(per_run.items()):
+        table.add_row(
+            run,
+            *(str(counts[column]) for column in _STATUS_COLUMNS),
+            ", ".join(sorted(goldens[run])),
+        )
+    _console.print(table)
+    for state in states:
+        if state.error is not None:
+            _console.print(f"[red]unreadable:[/] {state.error}")
+    if report is not None:
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(
+            "key\tstatus\tgolden_sha\trecorded_sha\tlog_stream\tjobid\n"
+            + "".join(
+                f"{a.report.key}\t{status}\t{a.golden_sha or ''}\t{state.recorded or ''}\t"
+                f"{a.job.log_stream if a.job else ''}\t{a.job.jobid if a.job else ''}\n"
+                for a, state, status in zip(attributions, states, statuses, strict=True)
+            )
+        )
+    if not apply:
+        _console.print("[yellow]preview only — re-run with --apply to stamp proven reports[/]")
+        return
+
+    outcome: Counter[str] = Counter()
+    for a, status in zip(attributions, statuses, strict=True):
+        if status != "proven" or a.job is None:
+            continue
+        outcome[_stamp_one(s3, bucket, a.report, a.job)] += 1
+    _console.print(
+        f"[green]stamped {outcome['stamped']}[/]; changed since listing "
+        f"{outcome['changed']}; failed {outcome['failed']}"
+    )
+    if outcome["failed"]:
+        raise SystemExit(1)
+
+
+def _stamp_one(
+    s3: Any,
+    bucket: str,
+    stored: golden_backfill.StoredReport,
+    job: golden_backfill.CompareJob,
+) -> str:
+    """Stamp one report, conditional on its listed ETag; return the outcome's name."""
+    try:
+        body = s3.get_object(Bucket=bucket, Key=stored.key, IfMatch=stored.etag)
+        stamped = golden_backfill.stamp_report(body["Body"].read(), job)
+        s3.put_object(
+            Bucket=bucket,
+            Key=stored.key,
+            Body=stamped,
+            ContentType="application/json",
+            IfMatch=stored.etag,
+        )
+    except ClientError as err:
+        code = err.response.get("Error", {}).get("Code", "")
+        if code in ("PreconditionFailed", "412"):
+            _console.print(f"[yellow]changed since listing, skipped:[/] {stored.key}")
+            return "changed"
+        _console.print(f"[red]failed:[/] {stored.key}: {err}")
+        return "failed"
+    except ValueError as err:  # changed between preview read and stamp
+        _console.print(f"[red]failed:[/] {err}")
+        return "failed"
+    return "stamped"

@@ -9,36 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`bench readme-tables`** rewrites the performance tables in fg-labs/bwa-mem3's
-  README (the headline table and the m8g and m8a release-history tables) from a
-  bless's arena, and moves the README's current-release markers to the new
-  version. It replaces a hand-edited post-bless step (docs/RELEASE.md step 13) and
-  fails without writing on a missing or narrowed arena, an arena that did not run on
-  the expected index family, or a drifted README. The numeric arena stride must
-  be independently verified and explicitly declared with `--arena-sa-stride 2`.
-- **Reference-indexing workflow** (`workflow/reference-indexing/`). A standalone
-  Snakemake workflow, registered with biffix on its own, that builds standard
-  bwa-mem3 indexes (`.amb`, `.ann`, `.bwt.2bit.64`, `.pac`; `.0123` with
-  `emit_unpacked_ref`) for a map of existing local or S3 FASTAs, with a build
-  log, version, source-FASTA digest and sha256 manifest per assembly. Runs on the
-  existing benchmark image; the benchmark DAG is unchanged. A new `sm9` pixi env
-  runs its tests on Snakemake 9.27.0, the engine biffix runs it on.
-- **Serialization benchmark** (`serialization`, `serialization_fidelity`,
-  `serialization_timing`, `serialization_smoke`). Checks that bwa-mem3's native
-  BAM (`--bam=0`, `--bam=1`) matches the SAM-to-samtools route record for record
-  and loses no reads, then times both routes beside bwa, minibwa and upstream
-  bwa-mem2 at pinned, unpinned and practical endpoints on the arena hosts. See
-  `docs/SERIALIZATION.md`.
-- **Arena per-run host state** (schema v14). Every `arena.tsv` row records its
-  schedule position (`block`, `position`, round in `rep`), output `writer`, the
-  binary's index-read time, tricorder `io_in` and starting page cache, and
-  `/proc/vmstat` deltas over the run (`thp_fault_fallback`, `compact_stall`,
-  `pgmajfault`) with `MemFree` / `AnonHugePages` at its start. Ingest reads the
-  new columns by header name and replaces a `(sha, arch)` arena on re-ingest.
-- **Arena knobs**: `arena.context_reps`, `prewarm_passes`, `balloon_mb` and
-  `sam_writer_control` (control arms reported by `bench arena` as what native
-  BAM saves), plus `--config arena_labels=` (validated) to narrow a run to some
-  arms and stage only the indexes they read.
+- **`aws golden-provenance-evidence` and `aws backfill-golden-provenance`** stamp
+  historical `vs-golden.json` reports with the golden they were compared against,
+  so Gate #2 can verify them instead of counting them unverified (#131). The
+  evidence comes from the coordinators' Snakemake logs, which name the golden BAM
+  each `compare_vs_golden` job read. A report is stamped only when a finished job
+  was running when it was written and every job that could have written it,
+  including jobs the log never saw finish, names the same golden; the stamp also
+  records the log stream and jobid. Gather evidence once per account that ran
+  coordinators (the bench's own and biffix's), then preview the backfill and
+  re-run with `--apply`. Writes are conditional on the report's ETag, and the
+  bucket keeps the replaced version for 7 days. Requires boto3 1.36 or later.
 
 - **Graviton4 core-tuned bwa-mem3 image for c8g / c8g64.** `baseline_arch:
   neoverse-v2` routes both to `<sha>-neoverse-v2`, a linux/arm64-only image
@@ -140,6 +121,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the cross-arch spot sweep uses.
 
 ### Fixed
+
+- **`aws cleanup-s3` no longer counts `compare/vs-golden.json` when ranking runs
+  by recency.** The provenance backfill rewrites those reports in old runs; counting
+  the rewrite would have ranked months-old runs as newest and deleted the BAMs of
+  the runs that really are.
 
 - **Serialization `settings.json` records the comparators' real versions.**
   minibwa's version comes from `minibwa version` (it rejects `--version`), and
