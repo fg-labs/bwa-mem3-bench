@@ -113,7 +113,7 @@ the tag policy is a property of the comparison rather than the sample:
 
 | kind | compared against | skipped |
 |---|---|---|
-| `vs_baseline` | upstream bwa-mem2 (or bwameth, meth samples) | `MQ`, `HN` — plus, on meth, `NM` `MD` `XA` `SA` `XS` `XM` `XG` `XR` `YD` `YC` `RG` |
+| `vs_baseline` | upstream bwa-mem2 (or bwameth, meth samples) | `MQ`, `HN` — plus, on meth, `NM` `MD` `XA` `SA` `XS` `XM` `XG` `XR` `YQ` `YD` `YC` `RG` |
 | `vs_golden` / `vs_x86` | bwa-mem3, same search settings | nothing |
 | `vs_default` | bwa-mem3 `--fast` vs default | `XS` `HN` `XA` `SA` `MQ` |
 
@@ -166,10 +166,11 @@ tags it actually observes are not the ones the config anticipated:
 never shows up is a harmless no-op, which is what lets one per-kind list serve
 samples whose tag sets legitimately differ. Two such differences are derived
 rather than declared (`workflow_config.py`): single-end samples carry no mate
-tags, and methylation samples add `XM`/`XG`/`XR`/`YD`/`YC`/`RG` while emitting no
-`MQ`/`HN` on builds predating fg-labs/bwa-mem3#304 (which closed #296). Both are
-excused from the dead-entry audit via `--absent-ok-tag`, which exempts an entry
-from the *check* without un-ignoring it.
+tags, and methylation samples add `XM`/`XG`/`XR`/`YQ`/`YD`/`YC`/`RG` while
+emitting no `MQ`/`HN` on builds predating fg-labs/bwa-mem3#304 (which closed
+#296), and no `YQ` when nothing was capped (or before #817). All are excused from
+the dead-entry audit via `--absent-ok-tag`, which exempts an entry from the
+*check* without un-ignoring it.
 
 That exemption is a second thing, distinct from the `MQ`/`HN` ignore above: it is
 emitted wherever the two are ignored on a meth sample — `vs_baseline` and
@@ -203,10 +204,10 @@ measurement rather than assumption: across all six `vs_default` cells — paired
 single-end and meth — the fast arm and its default sibling emit an **identical**
 tag vocabulary, so each derives from its measured default arm.
 
-Statically, bwa-mem3's three writers can emit `AS HN MC MD MQ NM pa RG SA XA XG
-XM XR XS`. Two of those — `pa` and non-meth `RG` — are deliberately excluded from
-the allowlist so that their appearance fails the run. There is no production
-constant for them precisely because nothing in production reads one; the
+Statically, bwa-mem3's three writers can emit `AS HN MC MD MQ NM OA pa RG SA XA
+XG XL XM XR XS YQ`. Four of those — `pa`, non-meth `RG`, and the `--alt-project`
+tags `XL`/`OA` — are deliberately excluded from the allowlist so that their
+appearance fails the run. There is no production constant for them precisely because nothing in production reads one; the
 exclusion is a pinned decision, and
 `test_known_but_unemitted_tags_are_deliberately_not_allowlisted` in
 `tests/test_workflow_config.py` is what pins it.

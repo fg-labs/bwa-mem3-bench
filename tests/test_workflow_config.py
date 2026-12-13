@@ -11,6 +11,7 @@ from bwa_mem3_bench.workflow_config import (
     COMPARE_KIND_UPSTREAM,
     COMPARE_KINDS,
     COMPAT_SAMPLE_SUFFIXES,
+    METH_CONDITIONAL_TAGS,
     METH_EXTRA_TAGS,
     METH_IGNORE_TAGS,
     METH_UNEMITTED_TAGS,
@@ -797,7 +798,9 @@ def test_meth_samples_excuse_mq_and_hn_from_the_audit() -> None:
     MQ or HN, whatever bwa-mem3 does.
     """
     cfg = load_config(CONFIG_DIR)
-    assert set(cfg.absent_ok_tags("meth-twist-emseq-trim-5M", "vs_baseline")) == METH_UNEMITTED_TAGS
+    assert set(cfg.absent_ok_tags("meth-twist-emseq-trim-5M", "vs_baseline")) == (
+        METH_UNEMITTED_TAGS | METH_CONDITIONAL_TAGS
+    )
     assert cfg.absent_ok_tags("meth-twist-emseq-trim-5M", "vs_golden") == []
     # vs_x86 ignores nothing for meth, so there is nothing to excuse there.
     assert cfg.absent_ok_tags("meth-twist-emseq-trim-5M", "vs_x86") == []
@@ -881,8 +884,9 @@ def test_known_but_unemitted_tags_are_deliberately_not_allowlisted() -> None:
     nothing this benchmark runs -- 0 of 46 census cells.
 
     Statically, the three writers can emit
-    `AS HN MC MD MQ NM pa RG SA XA XG XM XR XS`; these two are the difference
-    between that set and what we allowlist. `pa` needs `p.alt_sc > 0`, i.e. a
+    `AS HN MC MD MQ NM OA pa RG SA XA XG XL XM XR XS YQ`; these two, plus the
+    `--alt-project` tags `XL`/`OA` (nothing here passes that flag), are the
+    difference between that set and what we allowlist. `pa` needs `p.alt_sc > 0`, i.e. a
     `.alt` file our hg38 does not ship; `RG` needs `-R`, which nothing passes on
     the bwa-mem3 side (bwameth sets it on its own output, which is why RG is in
     METH_EXTRA_TAGS but not in the non-meth allowlist).
@@ -893,7 +897,7 @@ def test_known_but_unemitted_tags_are_deliberately_not_allowlisted() -> None:
     The set lives here rather than in the production module because nothing in
     production reads it; it is a pinned decision, and this is what pins it.
     """
-    known_unemitted = frozenset({"pa", "RG"})
+    known_unemitted = frozenset({"pa", "RG", "XL", "OA"})
     cfg = load_config(CONFIG_DIR)
     for kind in COMPARE_KINDS:
         allowed = set(cfg.expect_tags("wgs-5M", kind))
@@ -1599,3 +1603,25 @@ def test_arena_rejects_malformed_schedule_knobs(key: str, value: object) -> None
 
 def test_arena_accepts_a_disabled_balloon() -> None:
     assert _arena(balloon_mb=0).balloon_mb == 0
+
+
+def test_meth_comparisons_allow_yq_and_vs_bwameth_ignores_it() -> None:
+    """`YQ:i` is bwa-mem3's conversion-blind meth MAPQ tag (fg-labs/bwa-mem3#817,
+    the EM-seq default from v0.19.0), written only on records the cap lowered.
+
+    It may appear on every meth comparison and is ignored only against bwameth,
+    which has no such tag. That ignore entry is excused from the dead-entry audit,
+    because a pre-#817 build, or a run where nothing was capped, emits no YQ at
+    all. It is written only under `--meth`, so a non-meth sample must still fail
+    on it.
+    """
+    cfg = load_config(CONFIG_DIR)
+    meth = "smoke-meth-trim"
+    for kind in ("vs_baseline", "vs_golden", "vs_x86", "vs_default"):
+        assert "YQ" in cfg.expect_tags(meth, kind), kind
+        in_ignore = "YQ" in cfg.ignore_tags(meth, kind)
+        assert in_ignore == (kind == "vs_baseline"), kind
+        assert ("YQ" in cfg.absent_ok_tags(meth, kind)) == in_ignore, kind
+    for kind in COMPARE_KINDS:
+        assert "YQ" not in cfg.expect_tags("wgs-5M", kind), kind
+        assert "YQ" not in cfg.ignore_tags("wgs-5M", kind), kind
