@@ -180,9 +180,9 @@ The policy itself is in `README.md` ("Aux-tag comparison"). Things that are easy
 to get wrong when changing it:
 
 - Excuse a known-absent tag from the dead-entry audit (`--absent-ok-tag`, via
-  `METH_UNEMITTED_TAGS` / `MATE_ONLY_TAGS`), never by removing it from
-  `ignore_tags`. Removing it makes the tag strict, so a later upstream fix that
-  starts emitting it craters the score.
+  `METH_UNEMITTED_TAGS` / `METH_CONDITIONAL_TAGS` / `MATE_ONLY_TAGS`), never by
+  removing it from `ignore_tags`. Removing it makes the tag strict, so a later
+  upstream fix that starts emitting it craters the score.
 - `vs_default` compares two presets of one binary, not two builds; don't reason
   about it by analogy to `vs_golden` / `vs_x86`. Comparing two presets needs its
   own measurement (`tag-census` works offline on existing BAMs).

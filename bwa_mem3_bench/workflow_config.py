@@ -63,6 +63,13 @@ MATE_ONLY_TAGS = frozenset({"MQ", "MC"})
 # because bwameth will never emit them.
 METH_UNEMITTED_TAGS = frozenset({"MQ", "HN"})
 
+# Meth tags that a correct build may legitimately not emit at all, so their
+# `vs_baseline` ignore entry can match no record. YQ (see METH_EXTRA_TAGS) appears
+# only on records the conversion-blind cap lowered, and not at all on a build
+# predating fg-labs/bwa-mem3#817 (v0.18.0 and older) or when the cap is off.
+# Like METH_UNEMITTED_TAGS, this only exempts the entry from the dead-entry audit.
+METH_CONDITIONAL_TAGS = frozenset({"YQ"})
+
 # Name suffixes marking a `--compat` sibling, mapped to the target each one
 # declares. The baseline alias in `workflow/rules/compare.smk` strips the suffix
 # to find the base sample whose upstream BAM the sibling is scored against, so
@@ -105,7 +112,12 @@ def compat_sample_suffix(sample_name: str) -> str | None:
 # because it is one fact about bisulfite alignment, and restating it across ~10
 # meth samples x 3 comparison kinds invites exactly the drift this guard exists
 # to catch.
-METH_EXTRA_TAGS = frozenset({"XM", "XG", "XR", "YD", "YC", "RG"})
+#
+# YQ:i is bwa-mem3's conversion-blind meth MAPQ (fg-labs/bwa-mem3#817, the EM-seq
+# default from v0.19.0): the MAPQ a record would have had, written only when the
+# cap lowered it. It comes only from the `--meth` writer, so a non-meth sample
+# still fails on it.
+METH_EXTRA_TAGS = frozenset({"XM", "XG", "XR", "YQ", "YD", "YC", "RG"})
 
 # Tags that appear only under ALT-aware alignment. `pa:f:` is the ratio of a
 # region's score to that of the ALT region shadowing it, emitted by bwa
@@ -152,7 +164,12 @@ ALT_EXTRA_TAGS = frozenset({"pa"})
 # for 24.1 pp of a 27.8% meth-vs-bwameth drift (2,503,128 of 10,369,692 reads on
 # meth-twist-emseq-5M at v0.13.0) while placement was essentially unchanged.
 # `vs_default` excludes XS for the same reason.
-METH_IGNORE_TAGS = frozenset({"NM", "MD", "XA", "SA", "XS", "XM", "XG", "XR", "YD", "YC", "RG"})
+#
+# YQ (see METH_EXTRA_TAGS) has no bwameth counterpart, so it is ignored here and
+# compared like any other tag between two bwa-mem3 runs.
+METH_IGNORE_TAGS = frozenset(
+    {"NM", "MD", "XA", "SA", "XS", "XM", "XG", "XR", "YQ", "YD", "YC", "RG"}
+)
 
 
 @dataclass(frozen=True)
@@ -750,8 +767,9 @@ class WorkflowConfig:
         These are exempt from `compare-bams`' dead-entry check, which otherwise
         fails a run whose `ignore_tags` names a tag matching no record. Two
         populations qualify: mate tags on single-end samples (impossible by
-        definition) and MQ/HN on methylation samples (absent by defect on any
-        build predating fg-labs/bwa-mem3#304, which closed #296).
+        definition) and, on methylation samples, MQ/HN (absent by defect on any
+        build predating fg-labs/bwa-mem3#304, which closed #296) and YQ (absent
+        when nothing was capped; see `METH_CONDITIONAL_TAGS`).
 
         The result is intersected with `ignore_tags()` -- the DERIVED list, not
         the raw config -- because only ignore entries are ever audited; naming a
@@ -767,7 +785,7 @@ class WorkflowConfig:
         if sample.layout == "single":
             absent |= MATE_ONLY_TAGS
         if sample.is_meth:
-            absent |= METH_UNEMITTED_TAGS
+            absent |= METH_UNEMITTED_TAGS | METH_CONDITIONAL_TAGS
         return sorted(absent.intersection(self.ignore_tags(sample_name, kind)))
 
 

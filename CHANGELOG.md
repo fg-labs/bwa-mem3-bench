@@ -122,6 +122,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Meth comparisons accept `YQ:i`**, the conversion-blind MAPQ tag bwa-mem3
+  writes under `--meth` from v0.19.0 (fg-labs/bwa-mem3#817). The tag guard
+  failed meth comparisons of v0.19.0 builds on it. It is compared strictly
+  between bwa-mem3 runs and ignored against bwameth, which has no counterpart;
+  that ignore entry is excused from the dead-entry audit, since older builds and
+  runs where nothing was capped emit no `YQ`.
+
 - **`aws cleanup-s3` no longer counts `compare/vs-golden.json` when ranking runs
   by recency.** The provenance backfill rewrites those reports in old runs; counting
   the rewrite would have ranked months-old runs as newest and deleted the BAMs of
