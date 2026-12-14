@@ -267,6 +267,7 @@ ARENA_RELEASES = [
     ("v160", "0a65bec1f47f8b773cf40b85d16833de010c8107"),
     ("v170", "1eaeb8ee31f997a14c82c888efc0b43329a6b9c4"),
     ("v180", "0368a60001874372f8203aade5cf1c8934324068"),
+    ("v190", "4f31cc467cf6d7e8df20ce6442134cf7d60b40b6"),
 ]
 
 # The release immediately preceding today's candidate -- the one arm the

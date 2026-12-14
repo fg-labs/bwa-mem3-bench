@@ -26,6 +26,8 @@ from pathlib import Path
 import pytest
 
 from bwa_mem3_bench import REPO_ROOT
+from bwa_mem3_bench.arena_ladder import arena_releases
+from bwa_mem3_bench.release_allowances import load_allowances
 from bwa_mem3_bench.storage.ingest import _ARENA_COLUMNS, _ARENA_HEADER_RENAMES
 from bwa_mem3_bench.storage.sqlite import ARENA_V14_COLUMNS
 
@@ -1034,8 +1036,15 @@ def test_meminfo_snapshot_reads_the_expected_proc_fields(tmp_path: Path) -> None
 # A candidate SHA that is not on the arena ladder. A ladder SHA (e.g. the latest
 # release's) is refused by the candidate guard once the inputs exist.
 _NEW_CANDIDATE_SHA = "1234567890abcdef1234567890abcdef12345678"
-_LADDER_SHA = "0368a60001874372f8203aade5cf1c8934324068"  # v180
-_LADDER_ALIAS_SHA = "e0903cb9395bc755059358f916b2efdb58a30073"  # v0.18.0's tag commit
+# The newest ladder release, its predecessor, and the newest release's tag commit
+# (its ledger alias), derived so a bless's ladder bump needs no edit here.
+_PREV_LADDER_LABEL = arena_releases()[-2][0]
+_LADDER_LABEL, _LADDER_SHA = arena_releases()[-1]
+_LADDER_ALIAS_SHA = next(
+    entry.aliases[0]
+    for entry in load_allowances(REPO_ROOT / "docs" / "release-allowances.yaml")
+    if entry.to_sha == _LADDER_SHA
+)
 
 
 def _arena_dry_run(tmp_path: Path, sha: str, *config: str) -> subprocess.CompletedProcess[str]:
@@ -1081,12 +1090,12 @@ def test_arena_refuses_a_candidate_already_on_the_ladder(tmp_path: Path, sha: st
     _touch_arena_inputs(tmp_path, sha)
     result = _arena_dry_run(tmp_path, sha)
     assert result.returncode != 0
-    assert "already on the arena ladder as 'v180'" in result.stdout + result.stderr
+    assert f"already on the arena ladder as '{_LADDER_LABEL}'" in result.stdout + result.stderr
 
 
 def test_arena_allows_a_ladder_sha_when_no_candidate_arm_runs(tmp_path: Path) -> None:
     """A narrowed run of releases only (no `fg-labs-*` arm) has nothing to self-pair."""
-    labels = "arena_labels=v170,v180"
+    labels = f"arena_labels={_PREV_LADDER_LABEL},{_LADDER_LABEL}"
     _touch_arena_inputs(tmp_path, _LADDER_SHA, labels)
     result = _arena_dry_run(tmp_path, _LADDER_SHA, labels)
     assert result.returncode == 0, (result.stdout + result.stderr)[-2000:]

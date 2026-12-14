@@ -1070,3 +1070,67 @@ allowances:
     # Aliased so a vs-golden run pinned to the tag resolves here.
     aliases:
       - e0903cb9395bc755059358f916b2efdb58a30073   # v0.18.0 release tag (release-please #769; src/ identical to 0368a600)
+
+  - to_sha: 4f31cc467cf6d7e8df20ce6442134cf7d60b40b6
+    pr: fg-labs/bwa-mem3#817
+    date: 2026-12-14
+    summary: >-
+      bwa-mem3 v0.19.0. A deliberate methylation MAPQ change; non-methylation
+      DNA is record-stream-identical to the v0.18.0 golden (0368a600). The
+      conversion-blind --meth MAPQ (fg-labs/bwa-mem3#817, with #824, #860 and
+      #869) scores a meth read's placement against its unconverted shadow,
+      lowering MAPQ where a placement is only unique after conversion, and
+      writes the uncapped MAPQ to YQ:i when it exceeds the emitted one. The
+      rescue fixes and perf changes (#866, #887, #891, #897, #898, and others)
+      move no record on this corpus.
+
+      Gate #2: 38 cells, 190 compares. Every DNA cell is 100.0000% against the
+      v0.18.0 golden on all six archs. The two meth cells drift by the MAPQ
+      change alone (MAPQ is in the compared core fields): min concordance
+      97.4954% (meth-twist-emseq-trim-5M) and 97.4638% (smoke-meth-trim), with
+      zero confident relocation. Gate #1 passes: all 70 gating DNA vs-upstream
+      cells are 100.0000%. Meth confident relocation against bwameth is
+      report-only (FG-METH-DIVERGENCE, gating: false) and improves from
+      v0.18.0's 0.8215% / 0.8671% to 0.7996% (meth-twist-emseq-trim-5M) and
+      0.8523% (smoke-meth-trim). Gate #3 passes: every gated c8g64 rung (2-64
+      threads) is 21-25% faster on PROCESS().
+
+      Gate #1b is WAIVED for this release. It fails on its correct-at-MAPQ>=20
+      bound on all 6 sim-truth meth cells (-0.10 to -0.15 pp; limit -0.02 pp)
+      because the change deliberately lowers MAPQ on conversion-ambiguous
+      placements, moving correctly placed reads below MAPQ 20. Its other bound
+      improves: mismapped at MAPQ>=20 falls on every cell (sim-meth-place
+      84.0 -> 77.7 ppm, sim-meth-vars 111.8 -> 102.6 ppm; --fast 175.1 ->
+      150.4 and 138.1 -> 124.4 ppm). Measured downstream with MethylDackel on
+      the sim-meth BAMs, a MAPQ>=20 filter adds +0.038 pp of methylation bias
+      on v0.18.0 and +0.005 pp on this release; at MAPQ>=0 the two releases'
+      calls are identical. Holodeck placement F1 falls 0.05-0.16 pp.
+
+      PERFORMANCE, arena (paired rounds, candidate vs v0.18.0): default preset
+      1.151x on m8a (15.73 -> 13.58 s) and 1.331x on m8g (28.65 -> 21.51 s);
+      --fast 1.083x on m8a and 1.075x on m8g. Peak RSS in the arena falls from
+      26.3 to 23.3 GB (upstream bwa-mem2: 21.1 GB), and is lower than v0.18.0
+      in every one of 181 sweep cells (mean -8%). Against minibwa on the
+      default preset, bwa-mem3 is 2.34x faster on m8a (13.58 vs 31.75 s) and
+      1.89x on m8g (21.51 vs 40.61 s). The arena's fgumi spot check finds the
+      default-preset BAM identical to v0.18.0's on both hosts (10,030,558
+      records, 0 diffs). The cross-run perf table flags no regression: of 171
+      cells, 126 improvement, 31 noisy and 14 flat.
+
+      Drift accepted: methylation MAPQ only (about 2.5% of meth records).
+    expected_drift_pct: 2.54
+    # Golden lives under 4f31cc46 -- main at the 0.19.0 candidate (after #898),
+    # benched via biffix run-bd328696 (target bless_release, reps=5 across the
+    # six sweep archs, plus the thread-scaling ladder and arena). Smokes:
+    # run-772939ac (smoke) and run-0132e62e (smoke_meth). Workflow version
+    # f4126999:e5800fa5:0; images <sha> f21cb4d2..., <sha>-neoverse-v2 67018c64....
+    # An earlier full bless of d16f71b9 (main before #897/#898, biffix
+    # run-cbe4c8dc) produced the same 751 comparison results and 90 truth-accuracy
+    # rows, and record-stream-identical BAMs on hic-1M, sbx-1M, wgs-5M and
+    # meth-twist-emseq-trim-5M, so #897/#898 change no output here.
+    # The v0.19.0 tag (616bcb13, release-please #808) is 1 commit ahead touching
+    # only CHANGELOG, version.txt and the release-please manifest, so src/ is
+    # identical and the shipped binary differs only in its version string.
+    # Aliased so a vs-golden run pinned to the tag resolves here.
+    aliases:
+      - 616bcb13100e1c5a85499a9ffbfb7241c6864b82   # v0.19.0 release tag (release-please #808; src/ identical to 4f31cc46)
