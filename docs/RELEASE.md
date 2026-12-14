@@ -179,7 +179,13 @@ arena bump.
    regression smaller than the step is masked and "improvement" counts are
    inflated. Cross-check any suspect cell on `process_seconds` (unaffected).
 9. **Human approval.** Review the report. Blessing is a decision; there is no
-   auto-promote.
+   auto-promote. A failed gate can be waived only for a deliberate,
+   understood change, approved here, and the step-7 ledger entry must say
+   which gate was waived and why. **v0.19.0 waived Gate #1b:** its
+   conversion-blind `--meth` MAPQ (fg-labs/bwa-mem3#817) lowers MAPQ on
+   conversion-ambiguous reads, so correct-at-MAPQ>=20 fell 0.10-0.15 pp while
+   mismapped-at-MAPQ>=20 fell on every cell. Later blesses gate against
+   v0.19.0's lower correct-at-MAPQ>=20 figures.
 10. **Promote:** `cli bless-golden --fg-labs-sha <sha>` (and
     `cli bless-baseline --upstream-tag <tag>` if the upstream tag moved).
     `bless-golden` refuses a SHA the step-7 allowance does not authorize, and a
