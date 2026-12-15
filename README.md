@@ -47,6 +47,7 @@ Prerequisites:
 One-time setup:
 
 ```bash
+echo '{"pull_account_ids": ""}' > cdk/cdk.context.json         # accounts that may pull the images ("" = none)
 pixi run cdk-synth                                            # verify CDK templates synth clean
 (cd cdk && cdk deploy --all --require-approval never)         # provision S3, ECR, 5 Batch queues
 pixi run render-profile                                       # render the AWS Batch Snakemake profile
