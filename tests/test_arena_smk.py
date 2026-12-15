@@ -27,7 +27,7 @@ import pytest
 
 from bwa_mem3_bench import REPO_ROOT
 from bwa_mem3_bench.arena_ladder import arena_releases
-from bwa_mem3_bench.release_allowances import load_allowances
+from bwa_mem3_bench.release_allowances import load_allowances, sha_prefix_match
 from bwa_mem3_bench.storage.ingest import _ARENA_COLUMNS, _ARENA_HEADER_RENAMES
 from bwa_mem3_bench.storage.sqlite import ARENA_V14_COLUMNS
 
@@ -1040,11 +1040,17 @@ _NEW_CANDIDATE_SHA = "1234567890abcdef1234567890abcdef12345678"
 # (its ledger alias), derived so a bless's ladder bump needs no edit here.
 _PREV_LADDER_LABEL = arena_releases()[-2][0]
 _LADDER_LABEL, _LADDER_SHA = arena_releases()[-1]
-_LADDER_ALIAS_SHA = next(
-    entry.aliases[0]
-    for entry in load_allowances(REPO_ROOT / "docs" / "release-allowances.yaml")
-    if entry.to_sha == _LADDER_SHA
-)
+
+
+def _ladder_alias_shas() -> list[str]:
+    """The newest ladder release's ledger aliases (e.g. its tag commit), matched by prefix
+    as the guard matches `to_sha`. Empty when it was blessed at the tag commit itself."""
+    return [
+        alias
+        for entry in load_allowances(REPO_ROOT / "docs" / "release-allowances.yaml")
+        if sha_prefix_match(entry.to_sha, _LADDER_SHA)
+        for alias in entry.aliases
+    ]
 
 
 def _arena_dry_run(tmp_path: Path, sha: str, *config: str) -> subprocess.CompletedProcess[str]:
@@ -1084,7 +1090,7 @@ def _touch_arena_inputs(tmp_path: Path, sha: str, *config: str) -> None:
         (tmp_path / path).touch()
 
 
-@pytest.mark.parametrize("sha", [_LADDER_SHA, _LADDER_ALIAS_SHA])
+@pytest.mark.parametrize("sha", [_LADDER_SHA, *_ladder_alias_shas()])
 def test_arena_refuses_a_candidate_already_on_the_ladder(tmp_path: Path, sha: str) -> None:
     """Behavioural: with inputs present, a ladder SHA (or its tag alias) fails the DAG."""
     _touch_arena_inputs(tmp_path, sha)

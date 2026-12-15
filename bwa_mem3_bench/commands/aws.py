@@ -603,7 +603,9 @@ def golden_provenance_evidence(
     file would hide jobs that could contradict a proof. CloudWatch has returned
     partial reads with no error, so the stream listing and each stream are read
     until two consecutive reads agree and miss nothing an earlier read returned;
-    a listing that never settles fails the command. Every stream is read up to
+    a listing that never settles fails the command, as does a comparison reading a
+    golden whose directory name is not a SHA, since dropping it could hide a
+    contradicting job. Every stream is read up to
     the moment the gather starts, so a coordinator still logging does not stop it
     settling, but its later jobs are not recorded.
 
@@ -644,7 +646,7 @@ def golden_provenance_evidence(
                 jobs.extend(found)
                 if done % 25 == 0 or done == len(streams):
                     _console.print(f"  {done}/{len(streams)} streams, {len(jobs)} comparison jobs")
-        except UnstableLogReadError as e:
+        except (UnstableLogReadError, golden_backfill.UnrecognizedGoldenError) as e:
             pool.shutdown(wait=False, cancel_futures=True)
             raise SystemExit(str(e)) from e
     out.parent.mkdir(parents=True, exist_ok=True)

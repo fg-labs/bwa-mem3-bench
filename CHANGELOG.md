@@ -129,6 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that ignore entry is excused from the dead-entry audit, since older builds and
   runs where nothing was capped emit no `YQ`.
 
+- **`aws golden-provenance-evidence` reports a golden name that is not a SHA
+  as a message.** The refusal surfaced as a traceback from a worker thread; it
+  now exits like the command's other failures, without writing the evidence file.
+
 - **`aws golden-provenance-evidence` no longer trusts a single log read.**
   CloudWatch's `filter_log_events` once returned 178 of a coordinator stream's
   190 comparison jobs without an error, and a missing job can hide one that

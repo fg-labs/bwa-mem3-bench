@@ -23,6 +23,7 @@ from bwa_mem3_bench.golden_backfill import (
     CompareJob,
     StoredReport,
     UnreadableReportError,
+    UnrecognizedGoldenError,
     Verdict,
     attribute,
     parse_coordinator_log,
@@ -84,28 +85,28 @@ def test_parse_reads_a_golden_with_a_build_variant_suffix() -> None:
     assert job.golden_sha == variant
 
 
-def test_parse_reads_a_golden_stored_under_an_abbreviated_sha() -> None:
-    """One historical golden lives under an 8-hex name (`fg-labs-9dd30dd0/`); keep it."""
-    events = [(1, line) for line in _block(jobid=3, golden="9dd30dd0")]
-    events.append((2, "Finished job 3."))
-    (job,) = parse_coordinator_log(events, bucket=_BUCKET, log_stream="s", account="111")
-    assert job.golden_sha == "9dd30dd0"
-
-
 @pytest.mark.parametrize(
     "golden", ["9dd30dd", "9dd30dd0", "9dd30dd0-lto-build", "a" * 40, "a" * 40 + "-lto-build"]
 )
 def test_parse_accepts_full_and_abbreviated_golden_names(golden: str) -> None:
+    """Full, abbreviated (7+ hex) and variant-suffixed golden names are kept.
+
+    One historical golden lives under an 8-hex name, `fg-labs-9dd30dd0/`.
+    """
     events = [(1, line) for line in _block(jobid=3, golden=golden)]
+    events.append((2, "Finished job 3."))
     (job,) = parse_coordinator_log(events, bucket=_BUCKET, log_stream="s", account="111")
     assert job.golden_sha == golden
+    assert job.finished_ms == 2  # noqa: PLR2004
 
 
 @pytest.mark.parametrize("golden", ["9dd30d", "9DD30DD0", "v0.19.0", "a" * 41])
 def test_parse_refuses_a_golden_name_that_is_not_a_sha(golden: str) -> None:
     """An unrecognized golden fails the scan: dropping its job could hide a contradiction."""
     events = [(1, line) for line in _block(jobid=3, golden=golden)]
-    with pytest.raises(ValueError, match=f"golden/fg-labs-{re.escape(golden)}/' is not a SHA"):
+    with pytest.raises(
+        UnrecognizedGoldenError, match=f"golden/fg-labs-{re.escape(golden)}/' is not a SHA"
+    ):
         parse_coordinator_log(events, bucket=_BUCKET, log_stream="s", account="111")
 
 
@@ -400,6 +401,12 @@ def _no_reread_delay(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(aws_module.time, "sleep", lambda _: None)
 
 
+def _stub_gather(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for the AWS clients the evidence gather opens."""
+    monkeypatch.setattr(aws_module.boto3, "client", lambda *_, **__: object())
+    monkeypatch.setattr(aws_module, "_account", lambda: "111")
+
+
 _FULL = [(1, "rule compare_vs_golden:"), (2, "    jobid: 3"), (3, "Finished job 3.")]
 
 
@@ -462,8 +469,7 @@ def test_evidence_gather_fails_cleanly_and_writes_nothing_on_an_unstable_stream(
     def unstable(*_: Any, **__: Any) -> list[tuple[int, str]]:
         raise aws_module.UnstableLogReadError("log stream 'c/2' did not return the same")
 
-    monkeypatch.setattr(aws_module.boto3, "client", lambda *_, **__: object())
-    monkeypatch.setattr(aws_module, "_account", lambda: "111")
+    _stub_gather(monkeypatch)
     monkeypatch.setattr(aws_module, "_coordinator_streams", lambda *_: ["c/1", "c/2"])
     monkeypatch.setattr(aws_module, "_stream_events", unstable)
     out = tmp_path / "evidence.jsonl"
@@ -507,10 +513,23 @@ def test_load_evidence_reads_the_cutoff_and_keeps_the_earliest(tmp_path: Path) -
 def test_evidence_gather_records_its_cutoff_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(aws_module.boto3, "client", lambda *_, **__: object())
-    monkeypatch.setattr(aws_module, "_account", lambda: "111")
+    _stub_gather(monkeypatch)
     monkeypatch.setattr(aws_module, "_coordinator_streams", lambda *_: [])
     monkeypatch.setattr(aws_module.time, "time", lambda: 1234.5)
     out = tmp_path / "evidence.jsonl"
     aws_module.golden_provenance_evidence(out=out, bucket=_BUCKET, stream_prefixes=["c/"])
     assert out.read_text().splitlines() == [json.dumps({"evidence_end_ms": 1_234_500})]
+
+
+def test_evidence_gather_fails_cleanly_on_a_golden_name_that_is_not_a_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parser's refusal reaches the user as a message, not a worker-thread traceback."""
+    lines = [(1, line) for line in _block(jobid=3, golden="v0.19.0")]
+    _stub_gather(monkeypatch)
+    monkeypatch.setattr(aws_module, "_coordinator_streams", lambda *_: ["c/1"])
+    monkeypatch.setattr(aws_module, "_stream_events", lambda *_: lines)
+    out = tmp_path / "evidence.jsonl"
+    with pytest.raises(SystemExit, match="'golden/fg-labs-v0.19.0/' is not a SHA"):
+        aws_module.golden_provenance_evidence(out=out, bucket=_BUCKET, stream_prefixes=["c/"])
+    assert not out.exists()
