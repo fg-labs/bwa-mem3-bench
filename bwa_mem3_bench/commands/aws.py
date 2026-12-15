@@ -5,11 +5,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sys
+import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import boto3
 from botocore.config import Config as BotoConfig
@@ -19,6 +21,8 @@ from rich.table import Table
 
 from bwa_mem3_bench import REPO_ROOT, aws_config, golden_backfill
 from bwa_mem3_bench.commands._run import run_cmd
+
+_T = TypeVar("_T")
 
 _cfg = aws_config.load()
 _REGION = _cfg.region
@@ -497,29 +501,88 @@ def cleanup_s3(
 _COORDINATOR_STREAM_PREFIXES = ("bwa-mem3-bench-coordinator/", "biffix-benchmarks-coordinator")
 _BATCH_LOG_GROUP = "/aws/batch/job"
 _EVIDENCE_WORKERS = 8
+# Reads of one log listing before giving up on a stable, complete result, and the
+# pause between them, so a short-lived service condition is less likely to cover
+# two reads in a row.
+_LOG_READ_ATTEMPTS = 4
+# The first line of an evidence file records when its gather stopped reading, so
+# the backfill can refuse to prove reports a later, unseen job could have written.
+_EVIDENCE_END_KEY = "evidence_end_ms"
+_LOG_REREAD_DELAY_SECONDS = 2.0
 _REPORT_READ_WORKERS = 16
 
 
+class UnstableLogReadError(RuntimeError):
+    """Repeated reads of a CloudWatch Logs listing never settled on a complete result."""
+
+
+def _read_until_stable(read: Callable[[], list[_T]], what: str) -> list[_T]:
+    """Call ``read`` until two consecutive results agree and miss nothing seen before.
+
+    CloudWatch Logs has returned a partial result with no error: one evidence
+    gather got 178 of a coordinator stream's 190 comparison jobs, and a missing
+    job can hide one that contradicts a proof. A result is accepted only when it
+    equals the previous one and holds every item any earlier read returned (as a
+    multiset), since a finished listing does not shrink between reads. This makes
+    a silent partial read much less likely to pass, not impossible: the same
+    truncation on every read would still pass.
+
+    :param read: one full read of the listing; callers pin its time window, so a
+        source still being written to gives the same answer each time.
+    :param what: names the listing in the error.
+    :raises UnstableLogReadError: if no read is accepted in `_LOG_READ_ATTEMPTS` reads.
+    """
+    previous = read()
+    seen = Counter(previous)
+    for _ in range(_LOG_READ_ATTEMPTS - 1):
+        time.sleep(_LOG_REREAD_DELAY_SECONDS)
+        current = read()
+        if current == previous and not seen - Counter(current):
+            return current
+        seen |= Counter(current)
+        previous = current
+    raise UnstableLogReadError(
+        f"{what} did not return the same complete result twice in a row in "
+        f"{_LOG_READ_ATTEMPTS} reads; re-run the gather"
+    )
+
+
 def _coordinator_streams(logs_client: Any, prefix: str) -> list[str]:
-    """Names of the log streams under ``prefix``."""
-    streams: list[str] = []
-    paginator = logs_client.get_paginator("describe_log_streams")
-    for page in paginator.paginate(logGroupName=_BATCH_LOG_GROUP, logStreamNamePrefix=prefix):
-        streams.extend(stream["logStreamName"] for stream in page.get("logStreams", []))
-    return sorted(streams)
+    """Names of the log streams under ``prefix``, read until stable."""
+
+    def read() -> list[str]:
+        streams: list[str] = []
+        paginator = logs_client.get_paginator("describe_log_streams")
+        for page in paginator.paginate(logGroupName=_BATCH_LOG_GROUP, logStreamNamePrefix=prefix):
+            streams.extend(stream["logStreamName"] for stream in page.get("logStreams", []))
+        return sorted(streams)
+
+    return _read_until_stable(read, f"log streams under {prefix!r}")
 
 
-def _stream_events(logs_client: Any, stream: str) -> list[tuple[int, str]]:
-    """The events of ``stream`` that match `golden_backfill.EVIDENCE_FILTER`, oldest first."""
-    events: list[tuple[int, str]] = []
-    paginator = logs_client.get_paginator("filter_log_events")
-    for page in paginator.paginate(
-        logGroupName=_BATCH_LOG_GROUP,
-        logStreamNames=[stream],
-        filterPattern=golden_backfill.EVIDENCE_FILTER,
-    ):
-        events.extend((e["timestamp"], e["message"]) for e in page.get("events", []))
-    return events
+def _stream_events(
+    logs_client: Any, stream: str, end_ms: int | None = None
+) -> list[tuple[int, str]]:
+    """The events of ``stream`` that match `golden_backfill.EVIDENCE_FILTER`, oldest first.
+
+    Every read covers events up to ``end_ms`` (default: now, fixed before the first
+    read), so a coordinator still logging gives each read the same window.
+    """
+    end = int(time.time() * 1000) if end_ms is None else end_ms
+
+    def read() -> list[tuple[int, str]]:
+        events: list[tuple[int, str]] = []
+        paginator = logs_client.get_paginator("filter_log_events")
+        for page in paginator.paginate(
+            logGroupName=_BATCH_LOG_GROUP,
+            logStreamNames=[stream],
+            filterPattern=golden_backfill.EVIDENCE_FILTER,
+            endTime=end,
+        ):
+            events.extend((e["timestamp"], e["message"]) for e in page.get("events", []))
+        return events
+
+    return _read_until_stable(read, f"log stream {stream!r}")
 
 
 def golden_provenance_evidence(
@@ -531,12 +594,18 @@ def golden_provenance_evidence(
     """Record, from coordinator logs, which golden each past vs-golden comparison read.
 
     Reads the Batch coordinator log streams visible to the current credentials and
-    writes one JSON line per scheduled vs-golden comparison job (its bucket,
+    writes a first line recording the gather's start (``evidence_end_ms``: no later
+    job is in the file), then one JSON line per scheduled vs-golden comparison job (its bucket,
     output key, golden SHA, account, stream, jobid and run window; unfinished
     jobs have no finish time). Reads only; run it once per account that ran
     coordinators, then pass every output to `aws backfill-golden-provenance`.
     Any stream that cannot be read fails the command, since a partial evidence
-    file would hide jobs that could contradict a proof.
+    file would hide jobs that could contradict a proof. CloudWatch has returned
+    partial reads with no error, so the stream listing and each stream are read
+    until two consecutive reads agree and miss nothing an earlier read returned;
+    a listing that never settles fails the command. Every stream is read up to
+    the moment the gather starts, so a coordinator still logging does not stop it
+    settling, but its later jobs are not recorded.
 
     :param out: JSONL file to write.
     :param bucket: the bench bucket; defaults to the configured one.
@@ -544,19 +613,25 @@ def golden_provenance_evidence(
     """
     bucket = bucket or _cfg.bucket
     account = _account()
+    end_ms = int(time.time() * 1000)
     logs_client = boto3.client(
         "logs",
         region_name=_REGION,
         config=BotoConfig(retries={"mode": "adaptive", "max_attempts": 10}),
     )
-    streams = [
-        stream for prefix in stream_prefixes for stream in _coordinator_streams(logs_client, prefix)
-    ]
+    try:
+        streams = [
+            stream
+            for prefix in stream_prefixes
+            for stream in _coordinator_streams(logs_client, prefix)
+        ]
+    except UnstableLogReadError as e:
+        raise SystemExit(str(e)) from e
     _console.print(f"account {account}: {len(streams)} coordinator streams to scan")
 
     def parse(stream: str) -> list[golden_backfill.CompareJob]:
         return golden_backfill.parse_coordinator_log(
-            _stream_events(logs_client, stream),
+            _stream_events(logs_client, stream, end_ms),
             bucket=bucket,
             log_stream=stream,
             account=account,
@@ -564,12 +639,17 @@ def golden_provenance_evidence(
 
     jobs: list[golden_backfill.CompareJob] = []
     with ThreadPoolExecutor(max_workers=_EVIDENCE_WORKERS) as pool:
-        for done, found in enumerate(pool.map(parse, streams), start=1):
-            jobs.extend(found)
-            if done % 25 == 0 or done == len(streams):
-                _console.print(f"  {done}/{len(streams)} streams, {len(jobs)} comparison jobs")
+        try:
+            for done, found in enumerate(pool.map(parse, streams), start=1):
+                jobs.extend(found)
+                if done % 25 == 0 or done == len(streams):
+                    _console.print(f"  {done}/{len(streams)} streams, {len(jobs)} comparison jobs")
+        except UnstableLogReadError as e:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise SystemExit(str(e)) from e
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("".join(json.dumps(asdict(job)) + "\n" for job in jobs))
+    header = json.dumps({_EVIDENCE_END_KEY: end_ms}) + "\n"
+    out.write_text(header + "".join(json.dumps(asdict(job)) + "\n" for job in jobs))
     unfinished = sum(job.finished_ms is None for job in jobs)
     _console.print(
         f"[green]{len(jobs)} comparison jobs ({unfinished} unfinished) from account "
@@ -598,15 +678,26 @@ def _stored_golden_reports(s3: Any, bucket: str) -> list[golden_backfill.StoredR
     return reports
 
 
-def _load_evidence(paths: list[Path], bucket: str) -> list[golden_backfill.CompareJob]:
-    """Read evidence JSONL files, refusing malformed lines and jobs from another bucket."""
+def _load_evidence(
+    paths: list[Path], bucket: str
+) -> tuple[list[golden_backfill.CompareJob], int | None]:
+    """Read evidence JSONL files, refusing malformed lines and jobs from another bucket.
+
+    :returns: the jobs, and the earliest cutoff any file records (its gather saw no
+        job submitted after it), or ``None`` if no file records one.
+    """
     jobs: list[golden_backfill.CompareJob] = []
+    cutoffs: list[int] = []
     for path in paths:
         for lineno, line in enumerate(path.read_text().splitlines(), start=1):
             if not line.strip():
                 continue
             try:
-                job = golden_backfill.CompareJob(**json.loads(line))
+                record = json.loads(line)
+                if isinstance(record, dict) and set(record) == {_EVIDENCE_END_KEY}:
+                    cutoffs.append(int(record[_EVIDENCE_END_KEY]))
+                    continue
+                job = golden_backfill.CompareJob(**record)
             except (ValueError, TypeError) as err:
                 raise SystemExit(f"{path}:{lineno}: not a comparison-job record: {err}") from err
             if job.bucket != bucket:
@@ -615,7 +706,7 @@ def _load_evidence(paths: list[Path], bucket: str) -> list[golden_backfill.Compa
                     f"gather evidence with --bucket {bucket}"
                 )
             jobs.append(job)
-    return jobs
+    return jobs, min(cutoffs, default=None)
 
 
 @dataclass(frozen=True)
@@ -678,9 +769,11 @@ def backfill_golden_provenance(
     :param apply: write the stamps; without it this only previews.
     """
     bucket = bucket or _cfg.bucket
-    jobs = _load_evidence(evidence, bucket)
+    jobs, evidence_end_ms = _load_evidence(evidence, bucket)
     s3 = _s3()
-    attributions = golden_backfill.attribute(_stored_golden_reports(s3, bucket), jobs)
+    attributions = golden_backfill.attribute(
+        _stored_golden_reports(s3, bucket), jobs, evidence_end_ms=evidence_end_ms
+    )
     with ThreadPoolExecutor(max_workers=_REPORT_READ_WORKERS) as pool:
         states = list(pool.map(lambda a: _read_report_state(s3, bucket, a.report), attributions))
     statuses = [_row_status(a, state) for a, state in zip(attributions, states, strict=True)]

@@ -15,6 +15,7 @@ from botocore.exceptions import ClientError
 
 from bwa_mem3_bench.commands import aws as aws_module
 from bwa_mem3_bench.golden_backfill import (
+    EVIDENCE_FILTER,
     EVIDENCE_FILTER_TERMS,
     EVIDENCE_KEY,
     WRITE_WINDOW_SLACK_MS,
@@ -367,3 +368,149 @@ def test_backfill_names_the_line_of_malformed_evidence(tmp_path: Path) -> None:
     path.write_text('{"bucket": "x"}\n')
     with pytest.raises(SystemExit, match=r"evidence.jsonl:1: not a comparison-job record"):
         _run(_FakeS3({}), path, tmp_path, apply=False)
+
+
+class _FakeLogsClient:
+    """A logs client whose successive reads of one paginator return the given item lists."""
+
+    def __init__(self, paginator: str, reads: list[list[Any]]) -> None:
+        self._name = paginator
+        self._reads = iter(reads)
+        self.kwargs: list[dict[str, Any]] = []
+
+    def get_paginator(self, name: str) -> Any:
+        assert name == self._name
+        client = self
+
+        class _Paginator:
+            def paginate(self, **kwargs: Any) -> list[dict[str, Any]]:
+                client.kwargs.append(kwargs)
+                items = next(client._reads)
+                if client._name == "describe_log_streams":
+                    return [{"logStreams": [{"logStreamName": name} for name in items]}]
+                # Split each read over two pages, as CloudWatch pages a stream.
+                events = [{"timestamp": t, "message": m} for t, m in items]
+                return [{"events": events[:1]}, {"events": events[1:]}]
+
+        return _Paginator()
+
+
+@pytest.fixture(autouse=True)
+def _no_reread_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(aws_module.time, "sleep", lambda _: None)
+
+
+_FULL = [(1, "rule compare_vs_golden:"), (2, "    jobid: 3"), (3, "Finished job 3.")]
+
+
+def _events(reads: list[list[tuple[int, str]]]) -> _FakeLogsClient:
+    return _FakeLogsClient("filter_log_events", reads)
+
+
+def test_stream_events_returns_a_read_that_a_second_read_confirms() -> None:
+    reads, end_ms = [_FULL, _FULL], 1_700_000_000_000
+    client = _events(reads)
+    assert aws_module._stream_events(client, "s", end_ms=end_ms) == _FULL
+    assert len(client.kwargs) == len(reads)
+    for kwargs in client.kwargs:
+        assert kwargs["logStreamNames"] == ["s"]
+        assert kwargs["filterPattern"] == EVIDENCE_FILTER
+        assert kwargs["endTime"] == end_ms, "every read covers the same window"
+
+
+def test_stream_events_rereads_until_two_reads_agree() -> None:
+    """CloudWatch has returned a partial read with no error; it must not be trusted."""
+    reads = [_FULL[:1], _FULL, _FULL]
+    client = _events(reads)
+    assert aws_module._stream_events(client, "s") == _FULL
+    assert len(client.kwargs) == len(reads)
+
+
+def test_stream_events_compares_contents_not_counts() -> None:
+    a, b, c = _FULL
+    reads = [[a, b], [a, c], [a, b, c], [a, b, c]]
+    client = _events(reads)
+    assert aws_module._stream_events(client, "s") == [a, b, c]
+    assert len(client.kwargs) == len(reads)
+
+
+def test_stream_events_refuses_agreeing_reads_that_miss_an_earlier_event() -> None:
+    """Two matching partial reads after a fuller one are still partial."""
+    reads = [_FULL] + [_FULL[:1]] * (aws_module._LOG_READ_ATTEMPTS - 1)
+    with pytest.raises(aws_module.UnstableLogReadError, match="'s' did not return"):
+        aws_module._stream_events(_events(reads), "s")
+
+
+def test_stream_events_fails_when_reads_never_agree() -> None:
+    reads = [_FULL[: i % 3 + 1] for i in range(aws_module._LOG_READ_ATTEMPTS)]
+    client = _events(reads)
+    with pytest.raises(aws_module.UnstableLogReadError, match="same complete result twice"):
+        aws_module._stream_events(client, "s")
+    assert len(client.kwargs) == aws_module._LOG_READ_ATTEMPTS
+
+
+def test_coordinator_streams_rereads_a_partial_listing() -> None:
+    reads = [["c/1"], ["c/1", "c/2"], ["c/2", "c/1"]]
+    client = _FakeLogsClient("describe_log_streams", reads)
+    assert aws_module._coordinator_streams(client, "c/") == ["c/1", "c/2"]
+    assert all(kwargs["logStreamNamePrefix"] == "c/" for kwargs in client.kwargs)
+
+
+def test_evidence_gather_fails_cleanly_and_writes_nothing_on_an_unstable_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unstable(*_: Any, **__: Any) -> list[tuple[int, str]]:
+        raise aws_module.UnstableLogReadError("log stream 'c/2' did not return the same")
+
+    monkeypatch.setattr(aws_module.boto3, "client", lambda *_, **__: object())
+    monkeypatch.setattr(aws_module, "_account", lambda: "111")
+    monkeypatch.setattr(aws_module, "_coordinator_streams", lambda *_: ["c/1", "c/2"])
+    monkeypatch.setattr(aws_module, "_stream_events", unstable)
+    out = tmp_path / "evidence.jsonl"
+    with pytest.raises(SystemExit, match="'c/2' did not return the same"):
+        aws_module.golden_provenance_evidence(out=out, bucket=_BUCKET, stream_prefixes=["c/"])
+    assert not out.exists()
+
+
+def test_a_report_written_after_the_evidence_cutoff_is_not_proven() -> None:
+    """A job started after the gather is missing from the evidence and may have written it."""
+    job = _job("a" * 40, _SUBMITTED, None)
+    finished = _job("a" * 40, _SUBMITTED, _FINISHED + 10 * WRITE_WINDOW_SLACK_MS)
+    cutoff = _FINISHED + 2 * WRITE_WINDOW_SLACK_MS
+    safe, edge, late = attribute(
+        [
+            _report(cutoff - WRITE_WINDOW_SLACK_MS),
+            _report(cutoff - WRITE_WINDOW_SLACK_MS + 1),
+            _report(cutoff + 1),
+        ],
+        [finished],
+        evidence_end_ms=cutoff,
+    )
+    assert safe.verdict is Verdict.PROVEN
+    assert edge.verdict is Verdict.NO_EVIDENCE
+    assert late.verdict is Verdict.NO_EVIDENCE
+    assert attribute([_report(cutoff + 1)], [job, finished])[0].verdict is Verdict.PROVEN
+
+
+def test_load_evidence_reads_the_cutoff_and_keeps_the_earliest(tmp_path: Path) -> None:
+    job = asdict(_job("a" * 40, _SUBMITTED, _FINISHED))
+    first, second, legacy = tmp_path / "a.jsonl", tmp_path / "b.jsonl", tmp_path / "c.jsonl"
+    first.write_text(json.dumps({"evidence_end_ms": 500}) + "\n" + json.dumps(job) + "\n")
+    second.write_text(json.dumps({"evidence_end_ms": 300}) + "\n")
+    legacy.write_text(json.dumps(job) + "\n")
+    jobs, end_ms = aws_module._load_evidence([first, second, legacy], _BUCKET)
+    assert len(jobs) == len([first, legacy])
+    assert end_ms == 300  # noqa: PLR2004
+    assert aws_module._load_evidence([legacy], _BUCKET)[1] is None
+
+
+def test_evidence_gather_records_its_cutoff_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(aws_module.boto3, "client", lambda *_, **__: object())
+    monkeypatch.setattr(aws_module, "_account", lambda: "111")
+    monkeypatch.setattr(aws_module, "_coordinator_streams", lambda *_: [])
+    monkeypatch.setattr(aws_module.time, "time", lambda: 1234.5)
+    out = tmp_path / "evidence.jsonl"
+    aws_module.golden_provenance_evidence(out=out, bucket=_BUCKET, stream_prefixes=["c/"])
+    assert out.read_text().splitlines() == [json.dumps({"evidence_end_ms": 1_234_500})]

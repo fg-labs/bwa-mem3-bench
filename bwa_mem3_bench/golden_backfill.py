@@ -195,7 +195,12 @@ def _could_have_written(job: CompareJob, written_ms: int) -> bool:
     return job.finished_ms is None or written_ms <= job.finished_ms + WRITE_WINDOW_SLACK_MS
 
 
-def attribute(reports: Iterable[StoredReport], jobs: Iterable[CompareJob]) -> list[Attribution]:
+def attribute(
+    reports: Iterable[StoredReport],
+    jobs: Iterable[CompareJob],
+    *,
+    evidence_end_ms: int | None = None,
+) -> list[Attribution]:
     """Attribute each stored report to the golden of the job that wrote it, if provable.
 
     A job could have written a report when the report's write time falls within
@@ -205,8 +210,15 @@ def attribute(reports: Iterable[StoredReport], jobs: Iterable[CompareJob]) -> li
     names the same golden; AMBIGUOUS when they disagree; NO_EVIDENCE when no
     finished job could have.
 
+    The evidence covers only jobs submitted before ``evidence_end_ms``. A job
+    submitted later is missing from it but could have written any report from
+    ``evidence_end_ms - WRITE_WINDOW_SLACK_MS`` on, so such a report is never
+    PROVEN; it is NO_EVIDENCE.
+
     :param reports: the stored reports to attribute.
     :param jobs: every comparison job parsed from the coordinator logs.
+    :param evidence_end_ms: when the evidence stops, or ``None`` if it does not
+        record it (evidence gathered before the cutoff was recorded).
     :returns: one attribution per report, in input order.
     """
     by_key: dict[str, list[CompareJob]] = defaultdict(list)
@@ -214,6 +226,12 @@ def attribute(reports: Iterable[StoredReport], jobs: Iterable[CompareJob]) -> li
         by_key[job.output_key].append(job)
     out: list[Attribution] = []
     for report in reports:
+        if (
+            evidence_end_ms is not None
+            and report.last_modified_ms > evidence_end_ms - WRITE_WINDOW_SLACK_MS
+        ):
+            out.append(Attribution(report, Verdict.NO_EVIDENCE))
+            continue
         covering = [
             job
             for job in by_key.get(report.key, [])
