@@ -129,6 +129,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that ignore entry is excused from the dead-entry audit, since older builds and
   runs where nothing was capped emit no `YQ`.
 
+- **`aws golden-provenance-evidence` reads goldens stored under an abbreviated
+  SHA.** One historical golden lives at `golden/fg-labs-9dd30dd0/`; requiring 40
+  hex characters dropped every comparison against it, leaving run `48cf0a46`
+  with no evidence. A golden name that is not a SHA now fails the scan
+  rather than silently dropping its comparisons.
+
 - **`aws cleanup-s3` no longer counts `compare/vs-golden.json` when ranking runs
   by recency.** The provenance backfill rewrites those reports in old runs; counting
   the rewrite would have ranked months-old runs as newest and deleted the BAMs of

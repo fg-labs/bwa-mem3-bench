@@ -40,9 +40,14 @@ _LS_CONNECT_TIMEOUT_SECONDS = 5
 _LS_READ_TIMEOUT_SECONDS = 10
 _LS_TOTAL_ATTEMPTS = 2
 
-# A golden is keyed by the full 40-hex SHA it blessed, optionally with a
-# `-<build_variant>` suffix. Anything else can never match a golden prefix.
-_GOLDEN_SHA_RE = re.compile(r"[0-9a-f]{40}(-[A-Za-z0-9._-]+)?")
+# The optional `-<build_variant>` suffix of a golden's directory name, shared
+# with the provenance backfill's reader (`golden_backfill`).
+GOLDEN_VARIANT_SUFFIX = r"(?:-[A-Za-z0-9._-]+)?"
+# A new golden pin is the full 40-hex SHA it blessed, optionally with a
+# `-<build_variant>` suffix. One legacy golden is stored under an abbreviated
+# SHA (`golden/fg-labs-9dd30dd0/`); the backfill reads it, but new pins must be
+# full SHAs.
+_GOLDEN_SHA_RE = re.compile(rf"[0-9a-f]{{40}}{GOLDEN_VARIANT_SUFFIX}")
 
 
 def _s3_client(total_max_attempts: int = _LS_TOTAL_ATTEMPTS) -> Any:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -80,6 +81,31 @@ def test_parse_reads_a_golden_with_a_build_variant_suffix() -> None:
     events.append((2, "Finished job 3."))
     (job,) = parse_coordinator_log(events, bucket=_BUCKET, log_stream="s", account="111")
     assert job.golden_sha == variant
+
+
+def test_parse_reads_a_golden_stored_under_an_abbreviated_sha() -> None:
+    """One historical golden lives under an 8-hex name (`fg-labs-9dd30dd0/`); keep it."""
+    events = [(1, line) for line in _block(jobid=3, golden="9dd30dd0")]
+    events.append((2, "Finished job 3."))
+    (job,) = parse_coordinator_log(events, bucket=_BUCKET, log_stream="s", account="111")
+    assert job.golden_sha == "9dd30dd0"
+
+
+@pytest.mark.parametrize(
+    "golden", ["9dd30dd", "9dd30dd0", "9dd30dd0-lto-build", "a" * 40, "a" * 40 + "-lto-build"]
+)
+def test_parse_accepts_full_and_abbreviated_golden_names(golden: str) -> None:
+    events = [(1, line) for line in _block(jobid=3, golden=golden)]
+    (job,) = parse_coordinator_log(events, bucket=_BUCKET, log_stream="s", account="111")
+    assert job.golden_sha == golden
+
+
+@pytest.mark.parametrize("golden", ["9dd30d", "9DD30DD0", "v0.19.0", "a" * 41])
+def test_parse_refuses_a_golden_name_that_is_not_a_sha(golden: str) -> None:
+    """An unrecognized golden fails the scan: dropping its job could hide a contradiction."""
+    events = [(1, line) for line in _block(jobid=3, golden=golden)]
+    with pytest.raises(ValueError, match=f"golden/fg-labs-{re.escape(golden)}/' is not a SHA"):
+        parse_coordinator_log(events, bucket=_BUCKET, log_stream="s", account="111")
 
 
 def test_parse_ignores_other_rules_and_other_buckets() -> None:
