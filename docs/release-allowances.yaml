@@ -1076,7 +1076,7 @@ allowances:
     date: 2026-12-14
     summary: >-
       bwa-mem3 v0.19.0. A deliberate methylation MAPQ change; non-methylation
-      DNA is record-stream-identical to the v0.18.0 golden (0368a600). The
+      DNA is 100.0000% concordant with the v0.18.0 golden (0368a600). The
       conversion-blind --meth MAPQ (fg-labs/bwa-mem3#817, with #824, #860 and
       #869) scores a meth read's placement against its unconverted shadow,
       lowering MAPQ where a placement is only unique after conversion, and

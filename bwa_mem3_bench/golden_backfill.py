@@ -119,6 +119,10 @@ class AlreadyRecordedError(ValueError):
         self.recorded = recorded
 
 
+class UnrecognizedGoldenError(ValueError):
+    """A comparison reads a golden whose directory name is not a (possibly abbreviated) SHA."""
+
+
 class UnreadableReportError(ValueError):
     """The report is not a JSON object, so it cannot be stamped."""
 
@@ -133,7 +137,7 @@ def parse_coordinator_log(
     :param log_stream: the stream's name, recorded as evidence.
     :param account: the AWS account the stream lives in, recorded as evidence.
     :returns: one job per scheduled vs-golden comparison, in jobid order.
-    :raises ValueError: if a comparison reads a golden whose directory name is not
+    :raises UnrecognizedGoldenError: if a comparison reads a golden whose directory name is not
         a (possibly abbreviated) SHA. Dropping it would hide a job that could
         contradict another's claim to a report, so the scan stops instead.
     """
@@ -161,9 +165,10 @@ def parse_coordinator_log(
             if golden:
                 name = golden.group(1)
                 if not _GOLDEN_NAME_RE.fullmatch(name):
-                    raise ValueError(
+                    raise UnrecognizedGoldenError(
                         f"{log_stream}: golden directory 'golden/fg-labs-{name}/' is not a"
-                        " SHA; refusing to drop the comparison that reads it"
+                        " SHA; refusing to drop the comparison that reads it (if the golden"
+                        " is real, extend _GOLDEN_NAME_RE in golden_backfill.py)"
                     )
                 block["golden"] = name
         elif stripped.startswith("output:"):
