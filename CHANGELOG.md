@@ -129,6 +129,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that ignore entry is excused from the dead-entry audit, since older builds and
   runs where nothing was capped emit no `YQ`.
 
+- **`aws golden-provenance-evidence` no longer trusts a single log read.**
+  CloudWatch's `filter_log_events` once returned 178 of a coordinator stream's
+  190 comparison jobs without an error, and a missing job can hide one that
+  contradicts a proof. The stream listing and each stream are now re-read until
+  two consecutive reads agree and miss nothing an earlier read returned, and the
+  gather fails if they never do. Reads stop at the gather's start time, so a
+  coordinator still logging does not fail it. The evidence file now records
+  that cutoff, and `aws backfill-golden-provenance` leaves any report written
+  after it (less the write-window slack) unproven, since a job the gather never
+  saw could have written it.
+
 - **`aws golden-provenance-evidence` reads goldens stored under an abbreviated
   SHA.** One historical golden lives at `golden/fg-labs-9dd30dd0/`; requiring 40
   hex characters dropped every comparison against it, leaving run `48cf0a46`
