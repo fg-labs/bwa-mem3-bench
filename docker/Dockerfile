@@ -145,10 +145,18 @@ RUN git clone --recursive "${FG_LABS_REPO}" fg-labs && \
 # an unknown command-line variable, which would publish a generic binary under
 # the `-<tuning>` tag. Likewise refused on amd64, where it would be ignored too.
 #
-# Every default build ends in `require-lto` (defined in Dockerfile.base): a SHA
+# Every default build runs `require-lto` (defined in Dockerfile.base): a SHA
 # whose Makefile has an LTO mode (fg-labs #621, v0.15.1+) must resolve it to
 # `full`, as the release tarball does, or the image build fails instead of
 # quietly benchmarking a non-LTO binary.
+#
+# Every default build also passes `PGO=on`. Since fg-labs/bwa-mem3 #1024 (merged
+# after v0.19.0) the default is `PGO=auto`: compile with the committed profile,
+# or fall back to a non-PGO binary with at most a make NOTE. `PGO=on` makes that
+# fallback a make error; older Makefiles ignore it. It checks that the profile is
+# used, not that it is fresh: clang drops the counts of functions changed since
+# the profile was trained, as it does in any default build of that SHA.
+# `lto-build` turns the committed profile off by design, so it does not pass it.
 RUN cd fg-labs && \
     BUILT_BIN=bwa-mem3 && \
     if [ -n "${TUNE_ARM_CPU}" ]; then \
@@ -165,14 +173,14 @@ RUN cd fg-labs && \
       "" ) \
         if [ -n "${TUNE_ARM_CPU}" ]; then \
             make arch=arm64 ARM_CPU="${TUNE_ARM_CPU}" ARM_CACHE_LINE="${TUNE_ARM_CACHE_LINE}" \
-                -j"$(nproc)" CXX=clang++ CC=clang && \
+                -j"$(nproc)" CXX=clang++ CC=clang PGO=on && \
             require-lto arch=arm64 ARM_CPU="${TUNE_ARM_CPU}" ARM_CACHE_LINE="${TUNE_ARM_CACHE_LINE}" \
                 CXX=clang++ CC=clang; \
         elif [ "$TARGETARCH" = "arm64" ]; then \
-            make arch=arm64 -j"$(nproc)" CXX=clang++ CC=clang && \
+            make arch=arm64 -j"$(nproc)" CXX=clang++ CC=clang PGO=on && \
             require-lto arch=arm64 CXX=clang++ CC=clang; \
         else \
-            make BASELINE_ARCH="${BASELINE_ARCH:-avx2}" -j"$(nproc)" CXX=clang++ CC=clang && \
+            make BASELINE_ARCH="${BASELINE_ARCH:-avx2}" -j"$(nproc)" CXX=clang++ CC=clang PGO=on && \
             require-lto BASELINE_ARCH="${BASELINE_ARCH:-avx2}" CXX=clang++ CC=clang; \
         fi ;; \
       lto-build ) \

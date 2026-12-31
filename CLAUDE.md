@@ -133,9 +133,12 @@ assume-role` into `OrganizationAccountAccessRole`). Preview by default.
   `TUNE_ARM_CPU` / `TUNE_ARM_CACHE_LINE` rather than the make names for the same
   reason. `bwa-mem3 version` prints `SIMD floor` / `SIMD runtime` to check what
   shipped.
-- Every bwa-mem3 build ends in `require-lto`, which fails unless the Makefile
-  resolved full LTO (it needs `lld`); without it the build silently falls back
-  to non-LTO. `tests/test_arena_dockerfile.py` pins this.
+- Every default bwa-mem3 build runs `require-lto`, which fails unless the
+  Makefile resolved full LTO (it needs `lld`); without it the build silently
+  falls back to non-LTO. Default candidate builds also pass `PGO=on`, which
+  fails instead of silently dropping the committed PGO profile (older Makefiles
+  ignore it); arena blocks need it from v0.20.0 on. `lto-build` has neither.
+  `tests/test_arena_dockerfile.py` pins this.
 - A `docker-container` buildx builder cannot see a locally `--load`ed base, so
   `FROM ${BASE_IMAGE}` fails with `pull access denied ... insufficient_scope`,
   which is not an ECR auth problem. Build both halves locally on a
