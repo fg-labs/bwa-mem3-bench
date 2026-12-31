@@ -263,7 +263,9 @@ arena bump.
     to `ARENA_RELEASES` (`arena.smk`) **and** a `RUN` block in `Dockerfile.base`,
     then rebuild the base image. `tests/test_arena_ladder.py` fails until both
     are done — that is the guard that keeps step 14 from being forgotten (it was,
-    for v0.10.0).
+    for v0.10.0). From v0.20.0 on, append `PGO=on` to both `make` lines of the
+    new block, so the arena arm fails to build rather than silently dropping the
+    committed PGO profile; `tests/test_arena_dockerfile.py` enforces it.
 
 ## Running the bless on biffix
 

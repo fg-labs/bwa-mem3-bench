@@ -19,6 +19,8 @@ comparison the arena exists to make, not just a build nicety.
 
 from __future__ import annotations
 
+import re
+import shlex
 from pathlib import Path
 
 from bwa_mem3_bench import REPO_ROOT
@@ -111,17 +113,22 @@ def test_every_arena_build_asserts_full_lto() -> None:
         label_line = block.splitlines()[0]
         for make in _ARENA_MAKES:
             assert block.count(make) == 1, f"{label_line}: expected one `{make}`"
-            after = block.split(make, 1)[1]
+            after = block.split(make, 1)[1].removeprefix(" PGO=on")
             assert after.startswith(" && \\\n            require-lto "), (
                 f"{label_line}: `{make}` must be followed by `&& require-lto <same args>`"
             )
 
 
+def _default_candidate_case() -> str:
+    """The default-target arm of docker/Dockerfile's FG_LABS_MAKE_TARGET `case`."""
+    text = DOCKERFILE.read_text()
+    return text.split('      "" ) \\\n', 1)[1].split("      lto-build ) \\\n", 1)[0]
+
+
 def test_every_default_candidate_build_asserts_full_lto() -> None:
     """The three default-target builds in docker/Dockerfile (tuned arm64, portable
     arm64, x86) each end in `require-lto` with the make arguments they built with."""
-    text = DOCKERFILE.read_text()
-    default_case = text.split('      "" ) \\\n', 1)[1].split("      lto-build ) \\\n", 1)[0]
+    default_case = _default_candidate_case()
     makes = default_case.count("make arch=") + default_case.count("make BASELINE_ARCH=")
     assert makes == _DEFAULT_CANDIDATE_BUILDS, (
         f"expected {_DEFAULT_CANDIDATE_BUILDS} default builds, found {makes}"
@@ -135,3 +142,39 @@ def test_every_default_candidate_build_asserts_full_lto() -> None:
         'BASELINE_ARCH="${BASELINE_ARCH:-avx2}" CXX=clang++ CC=clang',
     ):
         assert f"require-lto {args}" in default_case, f"missing `require-lto {args}`"
+
+
+# ---------------------------------------------------------------------------
+# PGO: since fg-labs/bwa-mem3 #1024 (merged after v0.19.0) the default build
+# compiles with a committed profile, but `PGO=auto` falls back to a non-PGO binary
+# when clang cannot read it -- the same silent fallback as LTO above. `PGO=on`
+# turns the fallback into a make error, and Makefiles without the knob ignore it.
+# ---------------------------------------------------------------------------
+
+# The newest arena release whose Makefile has no committed profile.
+_LAST_ARENA_LABEL_WITHOUT_PGO = "v190"
+
+
+def test_every_default_candidate_build_requires_pgo() -> None:
+    commands = _default_candidate_case().replace("\\\n", " ").split("&&")
+    makes = [shlex.split(c) for c in commands if re.search(r"\bmake (arch|BASELINE_ARCH)=", c)]
+    assert len(makes) == _DEFAULT_CANDIDATE_BUILDS
+    for make in makes:
+        pgo = [word for word in make if word.startswith("PGO=")]
+        assert pgo == ["PGO=on"], f"default build must pass exactly `PGO=on`: {make}"
+
+
+def test_arena_builds_after_v190_require_pgo() -> None:
+    """Vacuous until the next release joins the ladder; that block must pass `PGO=on`."""
+    blocks = _arena_run_blocks()
+    last = [
+        i
+        for i, block in enumerate(blocks)
+        if f"/{_LAST_ARENA_LABEL_WITHOUT_PGO} " in block.splitlines()[0]
+    ]
+    assert len(last) == 1, f"expected one {_LAST_ARENA_LABEL_WITHOUT_PGO} arena block"
+    for block in blocks[last[0] + 1 :]:
+        for make in _ARENA_MAKES:
+            assert f"{make} PGO=on && " in block, (
+                f"{block.splitlines()[0]}: `{make}` must be followed by `PGO=on`"
+            )
