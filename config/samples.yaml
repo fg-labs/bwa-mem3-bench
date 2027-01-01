@@ -86,6 +86,35 @@ samples:
     source: data/wgs/1kg-HG00096/downsampled-5M/
     fg_labs_flags: []
 
+  # Nested long-run WGS subsets: the wgs-5M recipe and seed at a larger fraction,
+  # so each contains the smaller ones. They give aligners that finish wgs-5M in
+  # seconds a run long enough to time reliably. Recipe and how to run them:
+  # docs/data-setup.md.
+  #
+  # `sweep: false`: they run only when named. In the default sweep they would
+  # multiply `rule all`'s cost and change the cell set `bench regression` compares
+  # for Gate #1.
+  wgs-10M:
+    baseline_tool: bwa-mem2-upstream
+    reference: hg38
+    source: data/wgs/1kg-HG00096/downsampled-10M/
+    fg_labs_flags: []
+    sweep: false
+
+  wgs-20M:
+    baseline_tool: bwa-mem2-upstream
+    reference: hg38
+    source: data/wgs/1kg-HG00096/downsampled-20M/
+    fg_labs_flags: []
+    sweep: false
+
+  wgs-40M:
+    baseline_tool: bwa-mem2-upstream
+    reference: hg38
+    source: data/wgs/1kg-HG00096/downsampled-40M/
+    fg_labs_flags: []
+    sweep: false
+
   wes-5M:
     baseline_tool: bwa-mem2-upstream
     reference: hg38

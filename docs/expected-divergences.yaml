@@ -64,7 +64,10 @@ divergences:
       tier as the other real samples, not a zero budget.
     affected: primary_alignment
     expected_drift_pct: 0.10
-    samples: [wgs-5M, wes-5M, panel-twist-5M, panel-agilent-qxt-5M, smoke-1M, hic-1M, sbx-1M]
+    samples:
+      # wgs-10M/20M/40M are supersets of wgs-5M, so they carry its budget.
+      [wgs-5M, wgs-10M, wgs-20M, wgs-40M, wes-5M, panel-twist-5M, panel-agilent-qxt-5M, smoke-1M,
+       hic-1M, sbx-1M]
 
   - id: FG-METH-DIVERGENCE
     pr: fg-labs/bwa-mem3#90

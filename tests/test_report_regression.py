@@ -424,12 +424,12 @@ def test_gate2_fails_closed_on_a_golden_backed_sample_with_no_comparisons(tmp_pa
 
 
 def test_gate2_expects_only_sweep_cells_the_golden_holds(tmp_path: Path) -> None:
-    """Cells absent from the golden, and truth / fast / compat / alt samples, are not gated."""
+    """Cells absent from the golden, and samples outside the default sweep, are not gated."""
     db = tmp_path / "b.db"
     _seed_multi(db, **_FLAT)
     _add_cell(db, sha="new", sample="wes-5M")  # the golden predates this sample
     _add_cell(db, sha="old", sample="wgs-5M", arch="c7g", reps=1)  # this arch was not run
-    for sample in ("sim-wgs-vars", "wgs-5M-fast", "wgs-5M-compat", "wgs-5M-alt"):
+    for sample in ("sim-wgs-vars", "wgs-5M-fast", "wgs-5M-compat", "wgs-5M-alt", "wgs-40M"):
         _add_cell(db, sha="old", sample=sample, reps=1)
         _add_cell(db, sha="new", sample=sample, reps=1)
     _add_graded_sim_meth(db)

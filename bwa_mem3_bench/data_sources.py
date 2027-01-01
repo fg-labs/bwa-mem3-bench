@@ -52,6 +52,9 @@ class DataSource:
     # characters of SEQ and of QUAL, after downsampling. Header and `+` lines are
     # untouched. For inline UMIs / spacers the aligner must not see; 0 = no trim.
     trim_5p: int = 0
+    # Uploaded only when named (`upload-data --what <sample>`), so `--what all|data`
+    # does not need the large long-run subsets staged.
+    opt_in: bool = False
 
     def __post_init__(self) -> None:
         """Reject out-of-range sampling and trimming, and a trim on a BAM source."""
@@ -72,10 +75,9 @@ class DataSource:
 def sample_sources(bucket: str) -> dict[str, DataSource]:
     """Return the canonical source→dest mapping for the benchmark samples.
 
-    All non-smoke samples target ~5M pairs so a full `--target all` run on
-    one arch completes in a few minutes on a `.4xlarge`. Relative fg-labs vs
-    upstream ratios converge well under 5M pairs; longer runs burn compute
-    without adding signal.
+    Default-sweep samples hold at most ~5M pairs so a full `--target all` run on
+    one arch completes in a few minutes on a `.4xlarge`. The `opt_in` ones are
+    larger, for timing aligners that finish 5M pairs too quickly to time well.
 
     Note: `bucket` is currently unused in the dest_prefix (prefixes are bucket-
     relative), but the param exists for future where we may want to vary
@@ -90,6 +92,33 @@ def sample_sources(bucket: str) -> dict[str, DataSource]:
             source_r1=STAGE_ROOT / "wgs-5M_1.fastq.gz",
             source_r2=STAGE_ROOT / "wgs-5M_2.fastq.gz",
             dest_prefix="data/wgs/1kg-HG00096/downsampled-5M/",
+        ),
+        # Nested long-run subsets of the same HG00096 CRAM as wgs-5M: same recipe and
+        # seed, larger fraction (docs/data-setup.md). `sweep: false` in
+        # config/samples.yaml.
+        "wgs-10M": DataSource(
+            sample="wgs-10M",
+            # 9,984,691 pairs (samtools -s 42.026).
+            source_r1=STAGE_ROOT / "wgs-10M_1.fastq.gz",
+            source_r2=STAGE_ROOT / "wgs-10M_2.fastq.gz",
+            dest_prefix="data/wgs/1kg-HG00096/downsampled-10M/",
+            opt_in=True,
+        ),
+        "wgs-20M": DataSource(
+            sample="wgs-20M",
+            # 19,971,300 pairs (samtools -s 42.052).
+            source_r1=STAGE_ROOT / "wgs-20M_1.fastq.gz",
+            source_r2=STAGE_ROOT / "wgs-20M_2.fastq.gz",
+            dest_prefix="data/wgs/1kg-HG00096/downsampled-20M/",
+            opt_in=True,
+        ),
+        "wgs-40M": DataSource(
+            sample="wgs-40M",
+            # 39,936,730 pairs (samtools -s 42.104).
+            source_r1=STAGE_ROOT / "wgs-40M_1.fastq.gz",
+            source_r2=STAGE_ROOT / "wgs-40M_2.fastq.gz",
+            dest_prefix="data/wgs/1kg-HG00096/downsampled-40M/",
+            opt_in=True,
         ),
         "wes-5M": DataSource(
             sample="wes-5M",

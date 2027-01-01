@@ -34,7 +34,11 @@ CONFIG = load_config(Path(workflow.basedir).parent / "config")
 # -- Parameters from --config
 FG_LABS_SHA = config.get("fg_labs_sha", "MISSING")
 ARCHS = config.get("archs", CONFIG.core_arch).split(",")
-SAMPLES = config.get("samples", ",".join(CONFIG.samples.keys())).split(",")
+# The run's samples. `sweep: false` samples (the long-run `wgs-10M`/`-20M`/`-40M`
+# subsets) are left out of the default, so they run only when named.
+SAMPLES = config.get(
+    "samples", ",".join(name for name, s in CONFIG.samples.items() if s.sweep)
+).split(",")
 REPS = int(config.get("reps", CONFIG.reps_default))
 REPS_BASELINE = int(config.get("reps_baseline", CONFIG.reps_baseline))
 # Pinned previous-release SHA for the vs-golden (Gate #2) comparison. Empty
@@ -299,7 +303,7 @@ _ACCURACY_ARCH_METH = "m7i"
 
 # Sourced from SAMPLES (not CONFIG.samples) so `--config samples=` scopes the
 # accuracy run too, symmetric with SWEEP_SAMPLES. SAMPLES defaults to every
-# config sample, so an unscoped `accuracy` run still covers all sim datasets.
+# `sweep: true` sample, so an unscoped `accuracy` run still covers all sim datasets.
 SIM_SAMPLES = [
     s for s in SAMPLES if CONFIG.samples[s].truth and not _is_fast_sample(s)
 ]
@@ -929,7 +933,9 @@ rule arena:
 
 
 rule baseline_all:
-    """Run baseline (upstream bwa-mem2) for every sample × baseline-arch × rep.
+    """Run baseline (upstream bwa-mem2) for every selected sample × baseline-arch × rep.
+
+    Scoped by `--config samples=` like `rule all`.
 
     Arm archs are excluded: upstream v2.2.1 has no ARM support. Highlighting
     that gap is one of the benchmark's points — fg-labs runs on arm, upstream
@@ -940,7 +946,7 @@ rule baseline_all:
     input:
         [
             f"baseline/bwa-mem2-{CONFIG.upstream_tag}/{sample}/{arch}/rep-{rep}/aligned.bam"
-            for sample in CONFIG.samples
+            for sample in SAMPLES
             if not CONFIG.samples[sample].truth
             and not _is_fast_sample(sample)
             # Compat siblings are scored against their BASE sample's baseline

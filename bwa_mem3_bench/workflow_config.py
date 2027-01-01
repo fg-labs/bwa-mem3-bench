@@ -204,6 +204,12 @@ class Sample:
     # driven by the `accuracy` / `accuracy_smoke` targets, NOT the speed/
     # concordance sweep (`rule all` / `baseline_all` exclude them).
     truth: bool = False
+    # Whether the sample is in the workflow's default sample list, and so in `rule
+    # all`, `baseline_all` and the cell set `bench regression` diffs for Gate #1.
+    # When False it runs only when named (`--config samples=<name>`), and the golden
+    # checks do not require it. For the long-run `wgs-10M`/`-20M`/`-40M` subsets,
+    # which would multiply the sweep's cost.
+    sweep: bool = True
     # Stage the `<prefix>.alt` sidecar alongside the index, turning on ALT-aware
     # mapping in every aligner that reads it (bwa, bwa-mem2, bwa-mem3 alike).
     #
@@ -1460,6 +1466,7 @@ def load_config(config_dir: Path) -> WorkflowConfig:
             compare_options=_validate_compare_options(name, data.get("compare_options")),
             truth=_as_bool(name, "truth", data.get("truth", False)),
             alt_aware=_as_bool(name, "alt_aware", data.get("alt_aware", False)),
+            sweep=_as_bool(name, "sweep", data.get("sweep", True)),
         )
 
     archs = {

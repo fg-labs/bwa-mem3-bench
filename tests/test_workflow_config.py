@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from bwa_mem3_bench.data_sources import sample_sources
 from bwa_mem3_bench.workflow_config import (
     COMPARE_KIND_UPSTREAM,
     COMPARE_KINDS,
@@ -418,6 +419,139 @@ def test_truth_rejects_non_boolean() -> None:
     assert _as_bool("s", "truth", False) is False
     with pytest.raises(ValueError, match="truth"):
         _as_bool("s", "truth", "yes")
+
+
+_NESTED_WGS_SUBSETS = ("wgs-10M", "wgs-20M", "wgs-40M")
+_SNAKEFILE_TEXT = (REPO_ROOT / "workflow" / "Snakefile").read_text()
+
+
+def _snakefile_samples(cfg: WorkflowConfig, source: str, named: str | None) -> list[str]:
+    """Evaluate `source`, a list expression from the real Snakefile, against `cfg`.
+
+    The Snakefile cannot be imported, so this also evaluates its `SAMPLES`
+    assignment, with the run's `--config samples=` set to `named` (`None`: unset).
+    Evaluating the real text, rather than restating the predicates here, is what
+    keeps these tests from passing while a filter is missing.
+    """
+    namespace: dict[str, object] = {
+        "CONFIG": cfg,
+        "config": {} if named is None else {"samples": named},
+        "REPS_BASELINE": 1,
+        "_archs_for_sample": lambda name: ["c6a"],
+        "_is_fast_sample": lambda name: name.endswith("-fast"),
+        "_is_compat_sample": lambda name: cfg.samples[name].is_compat,
+        "_is_alt_sample": lambda name: cfg.samples[name].alt_aware,
+    }
+    samples_source = _SNAKEFILE_TEXT.split("\nSAMPLES = ")[1].split('.split(",")\n')[0]
+    namespace["SAMPLES"] = eval(samples_source, namespace).split(",")
+    result = eval(source, namespace)
+    assert isinstance(result, list)
+    return [str(item) for item in result]
+
+
+def _snakefile_sweep_samples(cfg: WorkflowConfig, named: str | None = None) -> list[str]:
+    """The Snakefile's `SWEEP_SAMPLES` for a run."""
+    # `\n]` for the closing bracket: the body contains `CONFIG.samples[s]`.
+    body = _SNAKEFILE_TEXT.split("SWEEP_SAMPLES = [")[1].split("\n]")[0]
+    return _snakefile_samples(cfg, f"[{body}\n]", named)
+
+
+def _snakefile_baseline_all_samples(cfg: WorkflowConfig, named: str | None = None) -> list[str]:
+    """The samples `rule baseline_all` requests for a run."""
+    rule = _SNAKEFILE_TEXT.split("rule baseline_all:")[1].split("\nrule ")[0]
+    targets = _snakefile_samples(cfg, rule.split("    input:\n")[1].strip(), named)
+    return [target.split("/")[2] for target in targets]
+
+
+def test_sweep_defaults_true() -> None:
+    """Every existing sample keeps joining the sweep unless it opts out."""
+    assert _make_sample().sweep is True
+    cfg = load_config(CONFIG_DIR)
+    assert cfg.samples["wgs-5M"].sweep is True
+    opted_out = sorted(n for n, s in cfg.samples.items() if not s.sweep)
+    assert opted_out == sorted(_NESTED_WGS_SUBSETS)
+
+
+def test_nested_wgs_subsets_are_defined_with_sweep_false() -> None:
+    """The long-run subsets mirror wgs-5M except for their source and `sweep`."""
+    cfg = load_config(CONFIG_DIR)
+    base = cfg.samples["wgs-5M"]
+    for name in _NESTED_WGS_SUBSETS:
+        sample = cfg.samples[name]
+        assert sample.sweep is False, name
+        size = name.removeprefix("wgs-")
+        assert sample.source == f"data/wgs/1kg-HG00096/downsampled-{size}/"
+        assert dataclasses.replace(base, name=name, source=sample.source, sweep=False) == sample
+
+
+def test_sweep_false_samples_stay_out_of_the_sweep() -> None:
+    """`sweep: false` keeps a sample out of `rule all` (and so Gate #1) while
+    leaving the existing sweep membership untouched."""
+    cfg = load_config(CONFIG_DIR)
+    sweep = _snakefile_sweep_samples(cfg)
+    assert "wgs-5M" in sweep
+    for name in _NESTED_WGS_SUBSETS:
+        assert name not in sweep
+    # Not vacuous: removing only the `sweep` flag must put them back in.
+    flipped = dataclasses.replace(
+        cfg,
+        samples={
+            n: dataclasses.replace(s, sweep=True) if n in _NESTED_WGS_SUBSETS else s
+            for n, s in cfg.samples.items()
+        },
+    )
+    assert set(_snakefile_sweep_samples(flipped)) - set(sweep) == set(_NESTED_WGS_SUBSETS)
+
+
+@pytest.mark.parametrize("name", _NESTED_WGS_SUBSETS)
+def test_sweep_false_samples_run_when_named(name: str) -> None:
+    """`--config samples=wgs-40M` is the documented way to run one, so naming it
+    must select it; otherwise `rule all` would silently request nothing."""
+    cfg = load_config(CONFIG_DIR)
+    assert _snakefile_sweep_samples(cfg, named=name) == [name]
+    assert _snakefile_sweep_samples(cfg, named=f"wgs-5M,{name}") == ["wgs-5M", name]
+
+
+def test_naming_a_sample_does_not_lift_the_other_sweep_filters() -> None:
+    """Naming overrides `sweep: false` only: fast, compat, ALT and truth samples have
+    their own targets and stay out of the sweep."""
+    cfg = load_config(CONFIG_DIR)
+    named = "wgs-5M,wgs-5M-fast,wgs-5M-compat,wgs-5M-alt,sim-wgs-place"
+    assert _snakefile_sweep_samples(cfg, named=named) == ["wgs-5M"]
+
+
+def test_baseline_all_follows_the_same_sample_selection() -> None:
+    """By default it must not mint 40M-pair bwa-mem2 baselines; named, it runs only those."""
+    cfg = load_config(CONFIG_DIR)
+    default = _snakefile_baseline_all_samples(cfg)
+    assert "wgs-5M" in default
+    assert not set(_NESTED_WGS_SUBSETS) & set(default)
+    assert _snakefile_baseline_all_samples(cfg, named="wgs-40M") == ["wgs-40M"]
+
+
+def test_opt_in_samples_match_opt_in_uploads() -> None:
+    """`sweep: false` and the upload map's `opt_in` state one fact in two places."""
+    sweep_false = {n for n, s in load_config(CONFIG_DIR).samples.items() if not s.sweep}
+    opt_in = {n for n, src in sample_sources("bucket").items() if src.opt_in}
+    assert sweep_false == opt_in
+
+
+def test_nested_wgs_subsets_carry_the_wgs_5m_drift_budget() -> None:
+    entries = yaml.safe_load((REPO_ROOT / "docs" / "expected-divergences.yaml").read_text())
+    for entry in entries["divergences"]:
+        if "wgs-5M" in (entry.get("samples") or []):
+            assert set(_NESTED_WGS_SUBSETS) <= set(entry["samples"]), entry["id"]
+
+
+def test_sweep_rejects_non_boolean(tmp_path: Path) -> None:
+    """A quoted `sweep: "false"` would be truthy under bool(); it must fail loudly."""
+    _write_minimal_config(tmp_path, compare_options=None)
+    samples_path = tmp_path / "samples.yaml"
+    samples_yaml = yaml.safe_load(samples_path.read_text())
+    samples_yaml["samples"]["probe"]["sweep"] = "false"
+    samples_path.write_text(yaml.safe_dump(samples_yaml))
+    with pytest.raises(ValueError, match="sweep"):
+        load_config(tmp_path)
 
 
 def test_sim_samples_are_truth_samples() -> None:
