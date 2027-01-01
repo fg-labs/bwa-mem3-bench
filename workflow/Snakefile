@@ -84,6 +84,7 @@ PORTABLE_IMAGES = str(config.get("portable_images", "false")).lower() == "true"
 from bwa_mem3_bench import aws_config as _aws_config
 from bwa_mem3_bench import minibwa_sha as _minibwa_sha
 from bwa_mem3_bench.arena_arms import (
+    DENSE_SA_MIN_LABEL,
     SAM_CONTROL_SUFFIX,
     DenseSaPolicy,
     build_schedule,
@@ -187,6 +188,7 @@ include: "rules/scaling.smk"
 # included after all three.
 include: "rules/arena.smk"
 include: "rules/serialization.smk"
+include: "rules/arena_anchor.smk"
 
 
 # Aggregator targets have no shell body, so they always run on the coordinator.

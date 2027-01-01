@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from bwa_mem3_bench import REPO_ROOT
+from bwa_mem3_bench.arena_arms import DENSE_SA_MIN_LABEL
 from bwa_mem3_bench.arena_ladder import arena_releases
 from bwa_mem3_bench.release_allowances import load_allowances, sha_prefix_match
 from bwa_mem3_bench.storage.ingest import _ARENA_COLUMNS, _ARENA_HEADER_RENAMES
@@ -392,9 +393,8 @@ def test_dense_sa_min_label_is_a_real_release() -> None:
     'min_label not in release_labels -> stock' guard and every historical arm
     silently stays stock, no matter how new."""
     text = ARENA_SMK.read_text()
-    m = re.search(r'ARENA_DENSE_SA_MIN_LABEL\s*=\s*"([^"]+)"', text)
-    assert m, "ARENA_DENSE_SA_MIN_LABEL assignment not found"
-    min_label = m.group(1)
+    assert "ARENA_DENSE_SA_MIN_LABEL = DENSE_SA_MIN_LABEL" in text
+    min_label = DENSE_SA_MIN_LABEL
     release_labels = re.findall(r'\(\s*"([^"]+)"\s*,\s*"[0-9a-f]{40}"\s*\)', text)
     assert min_label in release_labels, (
         f"ARENA_DENSE_SA_MIN_LABEL={min_label!r} is not in ARENA_RELEASES "

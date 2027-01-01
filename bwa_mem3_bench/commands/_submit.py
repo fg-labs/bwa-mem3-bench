@@ -196,15 +196,25 @@ def submit(  # noqa: PLR0913
         # would clobber the baseline run's BAMs for the same SHA).
         env_overrides.append({"name": "BUILD_VARIANT", "value": make_target})
 
-    container_overrides: dict[str, object] = {"environment": env_overrides}
     default_name = (
         f"{target}-{fg_labs_sha}-{make_target}" if make_target else f"{target}-{fg_labs_sha}"
     )
+    submit_coordinator(job_name or default_name, env_overrides, dry_run=dry_run)
+
+
+def submit_coordinator(name: str, env: list[dict[str, str]], *, dry_run: bool) -> None:
+    """Submit the coordinator Batch job with the given environment overrides.
+
+    :param name: Batch job name; characters Batch rejects are replaced.
+    :param env: ``{"name": ..., "value": ...}`` overrides, read by
+        ``docker/coordinator-entrypoint.sh``.
+    :param dry_run: print the ``aws batch submit-job`` command without executing.
+    """
     # AWS Batch job names allow only [A-Za-z0-9_-] (max 128 chars). Any other
     # character — most commonly the dots in an upstream tag like "v2.2.1" — makes
     # `submit-job` reject the request with exit 254. Sanitize defensively so a
     # dotted identifier (e.g. from bless-baseline) can't break submission.
-    name = re.sub(r"[^A-Za-z0-9_-]", "-", job_name or default_name)[:128]
+    name = re.sub(r"[^A-Za-z0-9_-]", "-", name)[:128]
 
     cmd = [
         "aws",
@@ -217,6 +227,6 @@ def submit(  # noqa: PLR0913
         "--job-definition",
         COORDINATOR_JOB_DEF,
         "--container-overrides",
-        json.dumps(container_overrides),
+        json.dumps({"environment": env}),
     ]
     run_cmd(cmd, dry_run=dry_run)

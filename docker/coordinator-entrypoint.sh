@@ -23,6 +23,10 @@
 #                    ignoring `baseline_arch` (snakemake `portable_images`).
 #                    Needed for an fg-labs SHA older than v0.10.0, which cannot
 #                    build the `-neoverse-v2` variant c8g/c8g64 otherwise pull.
+#   ARENA_ANCHOR_JOBS, ARENA_ANCHOR_CAMPAIGN, ARENA_ANCHOR_TIME_FACTOR
+#                  — set by `submit-arena-anchor` for TARGET=arena_anchor: the
+#                    planned jobs, the name their outputs are stored under, and
+#                    the correction to the expected run times.
 #   BUILD_VARIANT  — non-default fg-labs/bwa-mem3 Makefile target (e.g.
 #                    `lto-build`). When set, both the image tag and the
 #                    snakemake `fg_labs_sha` config are suffixed
@@ -63,6 +67,11 @@ CONFIG_ARGS=("fg_labs_sha=${FG_LABS_SHA}")
 # the high thread counts. Omitting the 1-thread rung means no efficiency is
 # computable, so Gate #3 no-ops for that run by design.
 [[ -n "${LADDER:-}" ]]     && CONFIG_ARGS+=("ladder=${LADDER}")
+[[ -n "${ARENA_ANCHOR_JOBS:-}" ]] && CONFIG_ARGS+=(
+    "arena_anchor_jobs=${ARENA_ANCHOR_JOBS}"
+    "arena_anchor_campaign=${ARENA_ANCHOR_CAMPAIGN:?required with ARENA_ANCHOR_JOBS}"
+    "arena_anchor_time_factor=${ARENA_ANCHOR_TIME_FACTOR:-1}"
+)
 [[ -n "${IMAGE_TAG:-}" ]]  && CONFIG_ARGS+=("image_tag=${IMAGE_TAG}")
 [[ -n "${PORTABLE_IMAGES:-}" ]] && CONFIG_ARGS+=("portable_images=${PORTABLE_IMAGES}")
 # Thread the bucket through snakemake config so worker jobs resolve it too.

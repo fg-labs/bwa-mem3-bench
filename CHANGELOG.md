@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Anchored arena: `submit-arena-anchor` and the `arena_anchor` target.** Times each
+  past release, bwa, minibwa, bwa-mem2 or a new release on `wgs-20M` against
+  v0.19.0, which runs between the other arms on the same host. Work is split into jobs
+  of about two hours or less, so a new release needs only its own jobs instead of
+  re-timing the whole ladder. `--dry-run` prints the plan with its expected time and
+  cost; `--resume-from` plans only what is missing. It saves a table of raw timings
+  per job; reporting the ratios is still to come. Not part of `bless_release`. Settings are `arena_anchor` in `config/defaults.yaml`.
+
 - **Nested long-run WGS samples `wgs-10M`, `wgs-20M` and `wgs-40M`.** Same
   HG00096 CRAM and seed as `wgs-5M`, so each contains the smaller ones; they give
   fast aligners a run long enough to time reliably. They set the new `sweep: false`

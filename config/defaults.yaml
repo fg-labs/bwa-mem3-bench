@@ -186,6 +186,38 @@ arena:
   # well under a minute. The key name predates the per-round schedule.
   label_probe_seconds: 2.0
 
+# The anchored arena (`submit-arena-anchor`, workflow/rules/arena_anchor.smk): each arm
+# timed on a long sample against one fixed release, run between the arms on the same host.
+# Every result is a ratio to that release, so separate jobs combine and a new release
+# needs only its own jobs. Hosts, threads, probes and index handling come from `arena`.
+arena_anchor:
+  # 19,971,300 pairs: long enough that start-up is ~2% of the fastest arm's run. A change
+  # needs a new `scale` in arena_anchor_estimates.yaml.
+  sample: wgs-20M
+  # The release every ratio is to, in default mode. Changing it starts a new history.
+  anchor: v190
+  # Measured rounds per arm: for the past releases; for bwa and minibwa; for a new release.
+  backfill_rounds: 3
+  comparator_rounds: 2
+  release_rounds: 5
+  # Hosts that each time bwa and minibwa, and that each time a new release.
+  comparator_hosts: 3
+  release_hosts: 3
+  # Past releases timed again in the comparator jobs, newest first. If their ratios stop
+  # reproducing, the anchor has moved. The newest one older than the anchor also joins a
+  # release's jobs when the previous release is the anchor itself.
+  sentinels: [v180, v120]
+  # Minutes of arm time after which the anchor runs again within a round.
+  anchor_gap_minutes: 15
+  # The planner fills jobs to `target_minutes` and refuses one above `max_minutes`. A
+  # running job starts no round it expects to finish after `stop_minutes`, which must
+  # leave room below the 240-minute `aws-batch-task-timeout` for the work after the last
+  # round: one anchor run, comparing a pair's alignments (10 min at most, two pairs) and
+  # the upload.
+  target_minutes: 120
+  max_minutes: 150
+  stop_minutes: 200
+
 references:
   hg38:
     key: references/hg38/

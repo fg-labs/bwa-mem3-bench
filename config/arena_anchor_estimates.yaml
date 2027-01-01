@@ -1,0 +1,119 @@
+# Expected run times for the anchored arena (bwa_mem3_bench/arena_plan.py). They size
+# jobs and place anchor runs; they never enter a published number. If a campaign runs
+# slower than this, pass `--time-factor` rather than rebuilding the image.
+
+# The sample these are for (`arena_anchor.sample`), and its read pairs over wgs-5M's:
+# aligner time scales with the reads.
+sample: wgs-20M
+scale: 4.002
+
+# Per job: fetching the indexes and reads, host probes, upload.
+fixed_seconds: 600
+
+arches:
+  m8a:
+    dollars_per_hour: 0.97376   # m8a.4xlarge on demand, us-east-1, 2026-12
+    run_overhead_seconds: 20    # per run: reading the index into memory, counting the output
+  m8g:
+    dollars_per_hour: 0.71808   # m8g.4xlarge on demand, us-east-1, 2026-12
+    run_overhead_seconds: 25
+
+# Extra seconds when a run reads a different index from the run before it: clearing the
+# old one from memory and reading the new one from disk at 500 MB/s.
+index_switch_seconds:
+  bwa-mem2-dense: 76
+  bwa-mem2-stock: 55
+  bwa: 30
+  minibwa: 35
+
+# Median wall seconds on wgs-5M, over the five arenas with this timing method
+# (2026-11-02 to 2026-12-14). v190 is from its own arena, where it was the candidate.
+# A release newer than every entry here is given the newest one's time.
+wgs_5m_seconds:
+  m8a:
+    bwa: 200.7
+    minibwa: 30.3
+    bwa-mem2-upstream: 90.1
+    v021: 54.9
+    v022: 52.8
+    v030: 49.6
+    v040: 51.6
+    v050: 51.4
+    v050-fast: 22.2
+    v060: 50.2
+    v060-fast: 21.6
+    v070: 48.1
+    v070-fast: 21.9
+    394f8f8: 46.2
+    394f8f8-fast: 21.4
+    v080: 43.1
+    v080-fast: 17.9
+    v090: 43.1
+    v090-fast: 17.9
+    v100: 42.9
+    v100-fast: 18.0
+    v110: 41.6
+    v110-fast: 17.1
+    v120: 32.7
+    v120-fast: 14.1
+    v130: 29.8
+    v130-fast: 13.5
+    v140: 23.7
+    v140-fast: 12.5
+    v141: 22.0
+    v141-fast: 12.1
+    v150: 20.7
+    v150-fast: 11.4
+    v151: 18.6
+    v151-fast: 10.6
+    v160: 16.4
+    v160-fast: 9.3
+    v170: 15.3
+    v170-fast: 9.1
+    v180: 15.6
+    v180-fast: 9.1
+    v190: 13.6
+    v190-fast: 8.5
+  m8g:
+    bwa: 250.7
+    minibwa: 40.6
+    v021: 120.6
+    v022: 118.1
+    v030: 102.4
+    v040: 104.1
+    v050: 104.2
+    v050-fast: 36.7
+    v060: 97.2
+    v060-fast: 36.0
+    v070: 91.4
+    v070-fast: 39.3
+    394f8f8: 85.8
+    394f8f8-fast: 36.4
+    v080: 76.1
+    v080-fast: 27.5
+    v090: 76.3
+    v090-fast: 27.8
+    v100: 70.8
+    v100-fast: 27.0
+    v110: 63.7
+    v110-fast: 25.5
+    v120: 58.1
+    v120-fast: 18.7
+    v130: 54.3
+    v130-fast: 18.1
+    v140: 41.5
+    v140-fast: 17.2
+    v141: 35.1
+    v141-fast: 15.9
+    v150: 34.2
+    v150-fast: 15.4
+    v151: 31.4
+    v151-fast: 14.1
+    v160: 28.9
+    v160-fast: 12.7
+    v170: 28.5
+    v170-fast: 12.6
+    v180: 28.8
+    v180-fast: 12.7
+    v190: 21.5
+    v190-fast: 11.7

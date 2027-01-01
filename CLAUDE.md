@@ -174,6 +174,20 @@ assume-role` into `OrganizationAccountAccessRole`). Preview by default.
   old releases; measurements under the two names are not comparable.
 - `--config arena_labels=...` narrows an arena run. Don't narrow an arena on a
   SHA whose full arena you will publish: its `arena.tsv` lands at the same path.
+- The anchored arena (`submit-arena-anchor`, `arena_anchor` in
+  `config/defaults.yaml`) times arms on `wgs-20M`, each job with the anchor release
+  run between them. Only ratios to the anchor compare across its jobs, never raw
+  walls; nothing computes those ratios yet. Upload the reads once with `upload-data
+  --what wgs-20M`, and run it with `--dry-run` first: it prints each job's expected
+  length and cost. It needs the five-host arena queues: one host at a time, the m8g
+  backfill outlasts the coordinator's 12 h limit.
+- Anchored arena results are keyed by campaign, and a job whose results exist is
+  skipped, so a new measurement needs a new `--campaign`. A job that stopped early
+  still counts as done to Snakemake: `aws s3 sync
+  s3://<bucket>/arena-anchor/<anchor>/<sample>/<campaign>/ <dir>/<campaign>/ --exclude
+  '*.tar.gz'`, then pass `--resume-from <dir>`. A new ladder release needs no entry in
+  `config/arena_anchor_estimates.yaml` (it gets the newest one's time), but add one
+  when its speed is known.
 - Count read pairs from the FASTQ, not `samtools view -c -f 64`, which
   supplementary alignments inflate.
 - `aws batch list-jobs --query '... sort_by(@, &stoppedAt)'` fails on running

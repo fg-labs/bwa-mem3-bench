@@ -58,6 +58,11 @@ SAM_CONTROL_SUFFIX = "-sam"
 SAM-text writer, to measure what native BAM output saves."""
 
 
+DENSE_SA_MIN_LABEL = "v120"
+"""The newest release that still reads the stock index; every later one, and the
+candidate, read the densified copy. See `DenseSaPolicy`."""
+
+
 def check_candidate_not_on_ladder(
     candidate_sha: str,
     releases: Sequence[tuple[str, str]],

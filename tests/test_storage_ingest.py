@@ -10,7 +10,6 @@ import pytest
 from bwa_mem3_bench.storage.ingest import (
     _SUPP_KEYS,
     INGESTED_COMPARE_KINDS,
-    _parse_bwa_stderr,
     _parse_eval_txt,
     _parse_meth_tsv,
     _parse_variants_tsv,
@@ -22,6 +21,7 @@ from bwa_mem3_bench.storage.ingest import (
     ingest_minibwa,
     ingest_run,
     minibwa_sha_for,
+    parse_bwa_stderr,
 )
 from bwa_mem3_bench.storage.sqlite import connect
 
@@ -360,13 +360,13 @@ def test_parse_bwa_stderr_extracts_process_and_index_read(tmp_path: Path) -> Non
         "\tPROCESS() (Total compute time + (read + SAM) IO time) : 8.76\n"
         "\tMEM_PROCESS_SEQ() (Total compute time (Kernel + SAM)), avg: 7.88, (7.88, 7.88)\n"
     )
-    process, index_read = _parse_bwa_stderr(log)
+    process, index_read = parse_bwa_stderr(log)
     assert process == _FIXTURE_PROCESS_SECONDS
     assert index_read == _FIXTURE_INDEX_READ_SECONDS
 
 
 def test_parse_bwa_stderr_missing_file_returns_none(tmp_path: Path) -> None:
-    process, index_read = _parse_bwa_stderr(tmp_path / "does-not-exist.log")
+    process, index_read = parse_bwa_stderr(tmp_path / "does-not-exist.log")
     assert process is None
     assert index_read is None
 
@@ -379,7 +379,7 @@ def test_parse_bwa_stderr_truncated_log_returns_partial(tmp_path: Path) -> None:
         "\tIndex read time avg: 2.44, (2.44, 2.44)\n"
         "\n[std::bad_alloc... bwa crashed]\n"
     )
-    process, index_read = _parse_bwa_stderr(log)
+    process, index_read = parse_bwa_stderr(log)
     assert process is None
     assert index_read == _FIXTURE_INDEX_READ_SECONDS
 

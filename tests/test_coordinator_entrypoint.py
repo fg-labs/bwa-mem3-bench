@@ -316,3 +316,20 @@ def test_portable_images_passes_through_to_config(stubbed_path: str) -> None:
 def test_portable_images_absent_when_env_unset(stubbed_path: str) -> None:
     line = _run_entrypoint({"FG_LABS_SHA": "deadbeef"}, stubbed_path)
     assert "portable_images=" not in line
+
+
+def test_arena_anchor_settings_reach_snakemake(stubbed_path: str) -> None:
+    line = _run_entrypoint(
+        {
+            "FG_LABS_SHA": "deadbeef",
+            "TARGET": "arena_anchor",
+            "ARENA_ANCHOR_JOBS": "m8a/dense-1-0a1b2c/3/v180~v170",
+            "ARENA_ANCHOR_CAMPAIGN": "backfill",
+            "ARENA_ANCHOR_TIME_FACTOR": "0.8",
+        },
+        stubbed_path,
+    )
+    assert "arena_anchor_jobs=m8a/dense-1-0a1b2c/3/v180~v170" in line
+    assert "arena_anchor_campaign=backfill" in line
+    assert "arena_anchor_time_factor=0.8" in line.split()
+    assert "arena_anchor" not in _run_entrypoint({"FG_LABS_SHA": "deadbeef"}, stubbed_path)
