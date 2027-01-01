@@ -58,9 +58,9 @@ ARCHS: tuple[ArchSpec, ...] = (
     # Graviton4 has no SMT (ThreadsPerCore=1), so 64 vCPU is 64 physical cores
     # and the scaling curve has no hyperthreading knee at 32.
     ArchSpec("C8g64", "c8g64", "c8g.16xlarge", "linux/arm64"),
-    # m8a / m8g: used ONLY by the arena's x86 / arm64 legs (`--target arena`),
-    # never by the cross-arch sweep — absent from `full_archs` in
-    # config/archs.yaml, same pattern as c8g64 above. Both report
+    # m8a / m8g: used ONLY by the arena queues' x86 / arm64 jobs (`--target arena`
+    # and the serialization targets), never by the cross-arch sweep — absent from
+    # `full_archs` in config/archs.yaml, same pattern as c8g64 above. Both report
     # `ValidThreadsPerCore: [1]` (no SMT), so their 16 vCPUs are 16 real cores —
     # unlike c7i's 8 physical cores under 2-way SMT. They are the 64 GB
     # general-purpose siblings of c8a (AMD) / c8g (Graviton4); the extra RAM
@@ -94,6 +94,16 @@ ARENA_ARCHS: tuple[ArenaArchSpec, ...] = (
     ArenaArchSpec("M8aArena", "m8a", "m8a.4xlarge"),
     ArenaArchSpec("M8gArena", "m8g", "m8g.4xlarge"),
 )
+
+# vCPUs of one arena host: follows the instance type in ARENA_ARCHS. `arena.threads`
+# in config/defaults.yaml must match it, so that a timing job fills its host.
+ARENA_HOST_VCPUS = 16
+
+# Arena hosts each arch may run at once, so that work split over several jobs runs
+# side by side for about the same instance-hours as in turn. This limits how fast
+# on-demand money is spent, not how much: an accidental duplicate job starts at once
+# and must be killed. Batch may go one host over (BEST_FIT_PROGRESSIVE).
+ARENA_MAX_HOSTS = 5
 
 
 class BatchStack(cdk.Stack):
@@ -250,17 +260,9 @@ class BatchStack(cdk.Stack):
                 use_optimal_instance_classes=False,
                 allocation_strategy=batch.AllocationStrategy.BEST_FIT_PROGRESSIVE,
                 spot=False,
-                # One arena job at a time per arch is the intended usage (a
-                # release bless runs it once) reserving the WHOLE host (see
-                # arena.smk's `threads: CONFIG.arena.threads` — 16, matching
-                # this *.4xlarge's own vCPU count), so a single instance's
-                # worth of headroom is enough. Sized deliberately below the
-                # regular fleet's `max_vcpus` so an accidental double-submit
-                # can't silently double the on-demand spend; bump by hand
-                # alongside `arena.threads` in config/defaults.yaml if that
-                # ever changes (kept a plain literal rather than an import
-                # from bwa_mem3_bench, which no other CDK stack depends on).
-                maxv_cpus=16,
+                # Concurrent jobs never share a host: every rule on these queues
+                # requests ARENA_MEM_MB (arena.smk), most of one host's memory.
+                maxv_cpus=ARENA_MAX_HOSTS * ARENA_HOST_VCPUS,
                 minv_cpus=0,
                 instance_role=instance_role,
                 launch_template=launch_template,
