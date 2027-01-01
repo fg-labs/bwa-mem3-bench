@@ -168,6 +168,8 @@ def _store() -> dict[str, tuple[int, dt.datetime]]:
         # a golden SHA's run (protected) — older than `old`
         "runs/gold/wgs/c6a/rep-1/aligned.bam": (3_000, _ts(2)),
         "golden/fg-labs-gold/wgs/c6a/aligned.bam": (3_000, _ts(2)),
+        # the anchored arena's history, which every later release is compared with
+        "arena-anchor/v190/backfill/m8a/dense-1-0a1b2c/arena.tsv": (5, _ts(1)),
         # root workflow-source bundles
         "snakemake-workflow-sources.aaa.tar.xz": (9, _ts(1)),
         "snakemake-workflow-sources.bbb.tar.xz": (9, _ts(2)),

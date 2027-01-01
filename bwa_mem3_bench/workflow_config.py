@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -604,6 +604,28 @@ class Arena:
 
 
 @dataclass(frozen=True)
+class ArenaAnchor:
+    """Configuration for the anchored arena; see `arena_anchor` in config/defaults.yaml.
+
+    Release labels (`anchor`, `sentinels`) are checked against the ladder by
+    `arena_plan`, since the ladder itself lives in `workflow/rules/arena.smk`.
+    """
+
+    sample: str
+    anchor: str
+    backfill_rounds: int
+    comparator_rounds: int
+    release_rounds: int
+    comparator_hosts: int
+    release_hosts: int
+    sentinels: tuple[str, ...]
+    anchor_gap_minutes: int
+    target_minutes: int
+    max_minutes: int
+    stop_minutes: int
+
+
+@dataclass(frozen=True)
 class WorkflowConfig:
     samples: dict[str, Sample]
     archs: dict[str, Arch]
@@ -628,6 +650,7 @@ class WorkflowConfig:
     batch_bases: int
     thread_scaling: ThreadScaling
     arena: Arena
+    arena_anchor: ArenaAnchor
     references: dict[str, dict[str, str]]
     runs_prefix: str
     baseline_prefix: str
@@ -1416,6 +1439,52 @@ def _arena_from(
     )
 
 
+def _arena_anchor_from(raw: Any, *, samples: dict[str, Sample], arena: Arena) -> ArenaAnchor:
+    """Validate and build the `arena_anchor` block from `defaults.yaml`.
+
+    :param raw: the mapping read from YAML.
+    :param samples: parsed samples, to check the sample exists and is usable.
+    :param arena: the parsed `arena` block, whose dense index these jobs share.
+    :raises ValueError: on a missing, unknown or malformed key, a sample that is not
+        plain paired-end DNA on the arena's reference without bwa-mem3-only flags, or
+        minute limits that are not target <= max < stop.
+    """
+    context = "`arena_anchor`"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{context} must be a mapping; got {raw!r}")
+    names = [f.name for f in fields(ArenaAnchor)]
+    if set(raw) != set(names):
+        raise ValueError(
+            f"{context} must have exactly the keys {names}; missing "
+            f"{sorted(set(names) - set(raw))}, unknown {sorted(set(raw) - set(names))}"
+        )
+    name = raw["sample"]
+    if name not in samples:
+        raise ValueError(f"{context} sample {name!r} is not a configured sample")
+    sample = samples[name]
+    if sample.is_meth or sample.layout != "paired" or sample.fg_labs_flags:
+        raise ValueError(
+            f"{context} sample {name!r} must be paired-end DNA with no fg_labs_flags, which "
+            "only the candidate build would receive"
+        )
+    if sample.reference != samples[arena.sample].reference:
+        raise ValueError(f"{context} sample {name!r} must use the same reference as arena.sample")
+    if not isinstance(raw["anchor"], str):
+        raise ValueError(f"{context} anchor must be a release label; got {raw['anchor']!r}")
+    sentinels = raw["sentinels"]
+    if not isinstance(sentinels, list) or not all(isinstance(s, str) for s in sentinels):
+        raise ValueError(f"{context} sentinels must be a list of release labels; got {sentinels!r}")
+    numbers = {
+        key: _as_positive_int(context, key, raw[key])
+        for key in names
+        if key not in ("sample", "anchor", "sentinels")
+    }
+    config = ArenaAnchor(sample=name, anchor=raw["anchor"], sentinels=tuple(sentinels), **numbers)
+    if not config.target_minutes <= config.max_minutes < config.stop_minutes:
+        raise ValueError(f"{context} needs target_minutes <= max_minutes < stop_minutes")
+    return config
+
+
 def _sweep_host_probe_seconds_from(defaults: dict[str, Any]) -> float:
     """Validate the top-level `sweep_host_probe_seconds` default.
 
@@ -1482,6 +1551,9 @@ def load_config(config_dir: Path) -> WorkflowConfig:
     }
 
     _validate_compat_siblings(samples)
+    arena = _arena_from(
+        defaults["arena"], samples=samples, archs=archs, references=defaults["references"]
+    )
 
     return WorkflowConfig(
         samples=samples,
@@ -1502,9 +1574,8 @@ def load_config(config_dir: Path) -> WorkflowConfig:
         thread_scaling=_thread_scaling_from(
             defaults["thread_scaling"], samples=samples, archs=archs
         ),
-        arena=_arena_from(
-            defaults["arena"], samples=samples, archs=archs, references=defaults["references"]
-        ),
+        arena=arena,
+        arena_anchor=_arena_anchor_from(defaults["arena_anchor"], samples=samples, arena=arena),
         references=defaults["references"],
         runs_prefix=defaults["runs_prefix"],
         baseline_prefix=defaults["baseline_prefix"],

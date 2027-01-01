@@ -8,7 +8,6 @@ a thread-scaling ladder -- enough to exercise every page.
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from typing import Any
 import pytest
 
 from bwa_mem3_bench import REPO_ROOT
+from bwa_mem3_bench.arena_arms import DENSE_SA_MIN_LABEL
 from bwa_mem3_bench.release_allowances import ReleaseAllowance, load_allowances
 from bwa_mem3_bench.report import results
 from bwa_mem3_bench.report.results_data import (
@@ -709,9 +709,8 @@ def test_arena_note_omits_a_comparator_the_arena_skipped(snap: dict[str, Any]) -
 def test_arena_dense_threshold_matches_the_workflow() -> None:
     """The results pages and arena.smk must agree on which releases ran dense."""
     text = (Path(__file__).resolve().parents[1] / "workflow/rules/arena.smk").read_text()
-    match = re.search(r'^ARENA_DENSE_SA_MIN_LABEL = "([^"]+)"', text, re.MULTILINE)
-    assert match is not None
-    assert match.group(1) == results.ARENA_DENSE_AFTER
+    assert "\nARENA_DENSE_SA_MIN_LABEL = DENSE_SA_MIN_LABEL\n" in text
+    assert results.ARENA_DENSE_AFTER == DENSE_SA_MIN_LABEL
 
 
 def test_arena_index_note_names_the_dense_earlier_releases(snap: dict[str, Any]) -> None:

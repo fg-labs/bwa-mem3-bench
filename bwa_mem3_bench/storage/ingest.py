@@ -210,7 +210,7 @@ def _parse_json_file(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text())  # type: ignore[no-any-return]
 
 
-def _parse_bwa_stderr(path: Path) -> tuple[float | None, float | None]:
+def parse_bwa_stderr(path: Path) -> tuple[float | None, float | None]:
     """Parse PROCESS() and Index read time from a bwa-mem2 stderr log.
 
     Returns (process_seconds, index_read_seconds), either of which may be
@@ -517,7 +517,7 @@ def ingest_run(
                     continue
                 timing = _parse_timing_tsv(timing_path)
                 meta: dict[str, Any] = _parse_json_file(meta_path) if meta_path.exists() else {}
-                process_seconds, index_read_seconds = _parse_bwa_stderr(bwa_stderr_path)
+                process_seconds, index_read_seconds = parse_bwa_stderr(bwa_stderr_path)
 
                 # Read count comes from whichever comparison the cell actually
                 # ran. ARM cells have no `vs-baseline` (no upstream ARM build),
@@ -654,7 +654,7 @@ def ingest_baseline(
                     continue
                 timing = _parse_timing_tsv(timing_path)
                 meta: dict[str, Any] = _parse_json_file(meta_path) if meta_path.exists() else {}
-                process_seconds, index_read_seconds = _parse_bwa_stderr(bwa_stderr_path)
+                process_seconds, index_read_seconds = parse_bwa_stderr(bwa_stderr_path)
 
                 upsert_trial(
                     conn,

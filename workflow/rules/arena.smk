@@ -384,7 +384,7 @@ if CONFIG.arena.balloon_mb >= ARENA_MEM_MB:
 # iff its label sits after v120's in the list. Keyed on list position, not a
 # parse of the ambiguous `vNNN` label (v120 = v0.12.0 but v100 = v0.10.0, not
 # v1.0.0), so appending a future release automatically makes it a dense arm.
-ARENA_DENSE_SA_MIN_LABEL = "v120"
+ARENA_DENSE_SA_MIN_LABEL = DENSE_SA_MIN_LABEL
 
 
 # Bound once to this module's release list + config knobs; unit-tested via

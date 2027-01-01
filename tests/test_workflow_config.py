@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from bwa_mem3_bench.arena_anchor_job import IDENTITY_TIMEOUT_SECONDS
 from bwa_mem3_bench.data_sources import sample_sources
 from bwa_mem3_bench.workflow_config import (
     COMPARE_KIND_UPSTREAM,
@@ -22,6 +23,7 @@ from bwa_mem3_bench.workflow_config import (
     Sample,
     ThreadScaling,
     WorkflowConfig,
+    _arena_anchor_from,
     _arena_from,
     _as_bool,
     _as_positive_int,
@@ -60,11 +62,11 @@ def _write_minimal_config(
     and would otherwise mask whatever the test is actually probing; passing it
     explicitly is what makes its own validation branches reachable.
 
-    `defaults.yaml`'s `thread_scaling.sample` and `arena.sample` are repointed
-    at the synthetic sample: both name a production sample (`wgs-5M`) that
-    this config does not define, and `load_config` validates those references,
-    so copying the block verbatim would make every config this helper writes
-    unloadable for a reason unrelated to what the caller is testing.
+    `defaults.yaml`'s `thread_scaling.sample`, `arena.sample` and
+    `arena_anchor.sample` are repointed at the synthetic sample: each names a
+    production sample that this config does not define, and `load_config`
+    validates those references, so copying the block verbatim would make every
+    config this helper writes unloadable for a reason unrelated to what the caller is testing.
     """
     config_dir.mkdir(parents=True, exist_ok=True)
     (config_dir / "archs.yaml").write_text((CONFIG_DIR / "archs.yaml").read_text())
@@ -73,6 +75,7 @@ def _write_minimal_config(
         defaults["thread_scaling"]["sample"] = "probe"
     if "arena" in defaults:
         defaults["arena"]["sample"] = "probe"
+        defaults["arena_anchor"]["sample"] = "probe"
     (config_dir / "defaults.yaml").write_text(yaml.safe_dump(defaults))
     if compare_defaults is None:
         compare_defaults = {kind: {"expect_tags": ["NM"]} for kind in COMPARE_KINDS}
@@ -1759,3 +1762,50 @@ def test_meth_comparisons_allow_yq_and_vs_bwameth_ignores_it() -> None:
     for kind in COMPARE_KINDS:
         assert "YQ" not in cfg.expect_tags("wgs-5M", kind), kind
         assert "YQ" not in cfg.ignore_tags("wgs-5M", kind), kind
+
+
+# --- arena_anchor ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"sample": "nope"}, "is not a configured sample"),
+        ({"sample": "meth-twist-emseq-trim-5M"}, "must be paired-end DNA"),
+        ({"sample": "wgs-5M-fast"}, "no fg_labs_flags"),
+        ({"anchor": 190}, "anchor must be a release label"),
+        ({"sentinels": "v180"}, "sentinels must be a list"),
+        ({"backfill_rounds": 0}, "backfill_rounds"),
+        ({"target_minutes": 151}, "target_minutes <= max_minutes < stop_minutes"),
+        ({"max_minutes": 200}, "target_minutes <= max_minutes < stop_minutes"),
+        ({"rounds": 3}, r"unknown \['rounds'\]"),
+    ],
+)
+def test_arena_anchor_rejects_bad_settings(change: dict[str, object], message: str) -> None:
+    config = load_config(REPO_ROOT / "config")
+    raw = yaml.safe_load((REPO_ROOT / "config" / "defaults.yaml").read_text())["arena_anchor"]
+    with pytest.raises(ValueError, match=message):
+        _arena_anchor_from({**raw, **change}, samples=config.samples, arena=config.arena)
+
+
+def test_arena_anchor_rejects_a_missing_key_and_another_reference() -> None:
+    config = load_config(REPO_ROOT / "config")
+    raw = yaml.safe_load((REPO_ROOT / "config" / "defaults.yaml").read_text())["arena_anchor"]
+    partial = {key: value for key, value in raw.items() if key != "anchor"}
+    with pytest.raises(ValueError, match=r"missing \['anchor'\]"):
+        _arena_anchor_from(partial, samples=config.samples, arena=config.arena)
+    other = dataclasses.replace(config.samples[raw["sample"]], reference="other")
+    with pytest.raises(ValueError, match="same reference"):
+        _arena_anchor_from(
+            raw, samples={**config.samples, raw["sample"]: other}, arena=config.arena
+        )
+
+
+def test_arena_anchor_stops_early_enough_to_finish_before_the_batch_timeout() -> None:
+    """Batch kills a job at `aws-batch-task-timeout`, whatever the rule declares. After its
+    last round a job still closes with an anchor run, compares alignments and uploads."""
+    profile = (REPO_ROOT / "workflow" / "profiles" / "aws-batch.config.yaml.template").read_text()
+    timeout = int(re.findall(r"^aws-batch-task-timeout: (\d+)$", profile, re.MULTILINE)[0])
+    spare_minutes = 2 * IDENTITY_TIMEOUT_SECONDS / 60 + 15
+    stop = load_config(REPO_ROOT / "config").arena_anchor.stop_minutes
+    assert stop + spare_minutes <= timeout / 60

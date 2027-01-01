@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from bwa_mem3_bench.arena_arms import DENSE_SA_MIN_LABEL
 from bwa_mem3_bench.report.arena import NOTE_PAIRED
 from bwa_mem3_bench.report.results_data import ARCH_CPUS, release_label_to_version
 from bwa_mem3_bench.report.tables import md_table
@@ -75,9 +76,8 @@ def _version_key(version: str) -> tuple[int, ...]:
 ARENA_COMPARATORS = (("bwa", "bwa"), ("bwa-mem2-upstream", "bwa-mem2"), ("minibwa", "minibwa"))
 
 # The last ladder release on the stock index: when the arena's dense index is on,
-# every later release arm is dense too (`ARENA_DENSE_SA_MIN_LABEL` in arena.smk,
-# pinned equal by a test).
-ARENA_DENSE_AFTER = "v120"
+# every later release arm is dense too.
+ARENA_DENSE_AFTER = DENSE_SA_MIN_LABEL
 
 
 def _arena_comparator_names(snap: dict[str, Any]) -> list[str]:
