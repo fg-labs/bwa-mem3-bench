@@ -70,6 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Each arena queue can run five hosts at once, up from one**, so arena and
+  serialization work split over several jobs runs side by side. Needs `cdk deploy`.
+
 - **Gate #2 checks which golden each vs-golden comparison used** (#131).
   `compare_vs_golden` now records the golden SHA in `vs-golden.json`, and
   `benchmark.db` stores it in the new `comparisons.reference_sha` column (schema

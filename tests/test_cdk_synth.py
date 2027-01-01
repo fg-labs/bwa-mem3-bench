@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from bwa_mem3_bench.workflow_config import load_config
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CDK_DIR = REPO_ROOT / "cdk"
 
@@ -27,6 +29,9 @@ EXPECTED_IMDS_HOP_LIMIT = 2
 
 # m8a-arena, m8g-arena — workflow/rules/arena.smk's ARENA_QUEUES.
 EXPECTED_ARENA_QUEUE_COUNT = 2
+# Arena hosts each arch may run at once (ARENA_MAX_HOSTS in batch_stack.py).
+EXPECTED_ARENA_MAX_HOSTS = 5
+VCPUS_PER_4XLARGE = 16
 
 # The ONLY GitHub Actions subject allowed to assume the image-build role. Written
 # out literally rather than imported from the stack: the point of the assertion is
@@ -131,7 +136,7 @@ def test_batch_stack_has_a_queue_per_arch(tmp_path: Path) -> None:
 
 
 def test_arena_queues_are_on_demand(tmp_path: Path) -> None:
-    """The two arena queues (m8a-arena, m8g-arena) exist and are ON-DEMAND.
+    """The two arena queues (m8a-arena, m8g-arena) exist, are ON-DEMAND and run five hosts.
 
     A spot reclaim mid-arena-job would corrupt every interleaved arm's timing
     at once (workflow/rules/arena.smk) — the same reasoning that keeps the
@@ -162,6 +167,14 @@ def test_arena_queues_are_on_demand(tmp_path: Path) -> None:
     assert len(arena_ces) == EXPECTED_ARENA_QUEUE_COUNT, "expected two arena compute environments"
     for ce in arena_ces:
         assert ce["Properties"]["ComputeResources"]["Type"] == "EC2"
+        # The cap is a whole number of hosts, and a timing job fills one.
+        (instance_type,) = ce["Properties"]["ComputeResources"]["InstanceTypes"]
+        assert instance_type.endswith(".4xlarge")
+        assert (
+            ce["Properties"]["ComputeResources"]["MaxvCpus"]
+            == EXPECTED_ARENA_MAX_HOSTS * VCPUS_PER_4XLARGE
+        )
+    assert load_config(REPO_ROOT / "config").arena.threads == VCPUS_PER_4XLARGE
 
     # The checks above only prove an on-demand CE exists SOMEWHERE and that
     # both queue names exist -- neither proves the two are actually wired

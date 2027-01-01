@@ -49,6 +49,9 @@ run `failed`. A practical run's output is discarded, so nothing checks it: its r
 `unchecked`, and downstream analysis should trust them only through that binary's fidelity result
 and its pinned rows.
 
+Each endpoint is a job of its own and can run on a different host, and hosts differ by several
+percent. Compare arms within an endpoint; a ratio between endpoints includes that difference.
+
 Every file-destination arm writes through `| cat > file`, never to the file directly: htslib's
 `bgzf_close` fdatasyncs a regular-file output, which would time the disk instead of the writer
 (see "Why the final writer is `cat`" in `workflow/rules/arena.smk`).
