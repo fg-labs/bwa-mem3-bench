@@ -1,21 +1,30 @@
 """Regenerate the performance tables in fg-labs/bwa-mem3's README from a bless's arena.
 
 After every bless, bwa-mem3's README gets a `docs(readme): update performance tables
-for vX.Y.Z` PR (see docs/RELEASE.md). The README carries three tables built from the
-arena: a headline table (the current release against `bwa`, upstream `bwa-mem2` and
-`minibwa`) and one release-history table per arena host (Graviton4 m8g, AMD m8a).
-Every cell is a ratio of median walls from ONE arena run, so a new bless replaces every
-cell, not just the new release's row: the arena re-measures every release.
+for vX.Y.Z` PR (see docs/RELEASE.md). This module writes five blocks of that README, each
+between ``<!-- FG-PERF-<NAME>:start -->`` and ``:end`` comment lines:
+
+- ``CLAIM`` -- one sentence in the introduction, with the rounded speedups.
+- ``HEADLINE`` -- the same claim, its conditions, and the current release's table against
+  `bwa`, upstream `bwa-mem2` and `minibwa`.
+- ``TREND`` -- one sentence on how the wall time changed over the dense-index releases.
+- ``HISTORY-M8A`` / ``HISTORY-M8G`` -- each arena host's release-history table, newest
+  release first and the other aligners last.
+
+Everything outside the blocks is hand-written and names no current release. Every cell is a
+ratio of median walls from ONE arena run, so a new bless replaces every cell, not just the
+new release's row: the arena re-measures every release.
 
 The cells:
 
-- ``wall_s`` -- the arm's median wall, ``stock / --fast`` for releases with ``--fast``.
+- ``wall time (s)`` -- the arm's median wall, ``stock / --fast`` for releases with ``--fast``.
 - ``vs bwa`` / ``vs bwa-mem2`` / ``vs minibwa`` -- the comparator's median wall over the
   row's, so ``>1`` means the row is faster than the comparator.
-- ``vs prev`` -- the previous release's median wall over the row's (`prev / this`). The
+- ``vs previous release`` -- the previous release's median wall over the row's (`prev / this`). The
   chain skips non-release ladder arms (the interim ``394f8f8`` build); a release without a
   ``--fast`` arm leaves the fast chain on the last release that had one. v0.2.1's stock
-  predecessor is upstream bwa-mem2 (bwa-mem3's ancestor).
+  predecessor is upstream bwa-mem2 (bwa-mem3's ancestor). A dagger marks the first
+  dense-index release, whose ratio also includes the change of index.
 
 This is deliberately NOT `bench release-speedup`'s table (`build_release_speedup_table`):
 that one keeps the interim build in its chain and computes ratios from unrounded medians.
@@ -31,13 +40,15 @@ declare it. The current checkout's stride is never assumed to describe a past ru
 Every check runs before anything is written: a host whose arena is missing, narrowed
 (a release the README already lists, a ``--fast`` wall it shows, or a comparator has
 no measurement), has an arm missing rounds or a block that ran other than the
-configured round count, has a declared stride other than 2, or a README whose tables
-(including one split by a blank line), table headers, headline rows, or prose markers
-(the round counts included) have drifted raises ``ValueError``.
+configured round count, has a declared stride other than 2, or a README whose markers,
+history tables or stated round counts have drifted raises ``ValueError``. So does a
+generated sentence the numbers do not support: a rounded speedup under 2x, a ``--fast`` no
+faster than the default mode, or a trend that is not a speedup.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -60,36 +71,33 @@ from bwa_mem3_bench.report.results import ARENA_COMPARATORS, ARENA_DENSE_AFTER
 from bwa_mem3_bench.report.results_data import RELEASE_LABEL, release_label_to_version
 from bwa_mem3_bench.workflow_config import STOCK_SA_SHIFT
 
-# README section heading (a regex) for each arena host's release-history table.
+# Each arena host's row label in the headline table, in README order. x86 comes first
+# because it is the only host with an upstream bwa-mem2 number.
 README_HOSTS: tuple[tuple[str, str], ...] = (
-    ("m8g", r"\*\*Graviton4 \(m8g"),
-    ("m8a", r"\*\*AMD \(m8a"),
+    ("m8a", "x86: AMD (m8a, AVX-512)"),
+    ("m8g", "Arm: Graviton4 (m8g, NEON)"),
 )
-# Headline-table row label for each arena host.
-HEADLINE_ROWS: dict[str, str] = {"m8g": "ARM", "m8a": "x86"}
 # Comparators each host must have measured. Upstream bwa-mem2 has no NEON build, so the
 # README shows em-dashes for it on m8g; anywhere else a missing comparator is a failure.
 REQUIRED_COMPARATORS: dict[str, tuple[str, ...]] = {
     "m8g": ("bwa", "minibwa"),
     "m8a": ("bwa", "bwa-mem2-upstream", "minibwa"),
 }
-# The only index the README's footnote and stars describe.
+# The only index the README's prose and stars describe.
 README_SA_STRIDE = 2
 _CANDIDATE_LABEL = "fg-labs-default"
 _CANDIDATE_BINARY = "bwa-mem2.fg-labs"
 _VERSION = re.compile(r"^v\d+\.\d+\.\d+$")
-# The README's headline sentence names the current release; the previous version is
-# read from it, so the prose markers can be moved forward without being told.
-_CURRENT_RELEASE = re.compile(r"Wall-clock speedup of the current release \((v[\d.]+)\\\*\)")
-_TABLE_HEADER = "> | release |"
-_TABLE_ROW_PREFIX = "> |"
 _ROW_NAME = re.compile(r"(?:\*\*)?(v\d+\.\d+\.\d+)(?:\*\*)?(?:\\\*)?")
-# Both tables name the comparators in `ARENA_COMPARATORS` order, the order cells are written.
-_VS_COLUMNS = " | ".join(f"vs {name}" for _, name in ARENA_COMPARATORS)
-_HEADLINE_HEADER = f"| arch | wall_s | {_VS_COLUMNS} |"
-_HOST_HEADER = f"> | release | wall_s | {_VS_COLUMNS} | vs prev |"
-# A Markdown table separator: one `---` cell (optionally `:`-aligned) per column.
-_SEPARATOR = re.compile(r"^\|(\s*:?-{3,}:?\s*\|)+$")
+# The table names the comparators in `ARENA_COMPARATORS` order, the order cells are written.
+_VS_COLUMNS = " | ".join(f"vs `{name}`" for _, name in ARENA_COMPARATORS)
+_HEADLINE_HEADER = f"| host | wall time (s) | {_VS_COLUMNS} |"
+_HOST_HEADER = f"| release | wall time (s) | {_VS_COLUMNS} | vs previous release |"
+_COMPARATOR_ROWS = frozenset(f"`{name}`" for _, name in ARENA_COMPARATORS)
+# What the arena ran, as the README states it. The pins match docker/build-arg-defaults.env.
+BWA_PIN = "0.7.19"
+BWA_MEM2_PIN = "v2.2.1"
+_MODES_ANCHOR = "#three-ways-to-run-it--plain---compat---fast"
 _COLLECT_HINT = "run `cli collect --fg-labs-sha {sha}` for the full bless arena first"
 
 
@@ -110,18 +118,18 @@ class HostWalls:
     comparators: dict[str, float | None]
     releases: list[ReleaseRow]
     # Measured rounds the candidate's block and every other block ran (checked against
-    # the config); the README's "N rounds for v0.13.0 through ..., M for the rest".
+    # the config); the README's "median of N rounds for rows marked `*` and of M rounds".
     headline_rounds: int
     context_rounds: int
 
 
 def _dense_policy(arena_sa_stride: int) -> DenseSaPolicy:
     if arena_sa_stride != README_SA_STRIDE:
-        # The README's footnote and stars describe the stride-2 index; for any other
+        # The README's prose and stars describe the stride-2 index; for any other
         # stride that prose is false, and rewriting it is a judgment call, not a template.
         raise ValueError(
             f"arena SA stride {arena_sa_stride} is not the stride-{README_SA_STRIDE} index "
-            "the README's footnote describes, so update the README by hand"
+            "the README describes, so update the README by hand"
         )
     return DenseSaPolicy(
         release_labels=tuple(label for label, _ in arena_releases()),
@@ -294,16 +302,16 @@ def _ratio(num: float | None, den: float | None) -> float | None:
     return None if num is None or den is None else num / den
 
 
-def render_host_table(host: HostWalls) -> list[str]:
-    """The README release-history table for one host, as ``> |`` blockquote lines."""
-    comps = [host.comparators[label] for label, _ in ARENA_COMPARATORS]
-    lines = [_HOST_HEADER, "> |---|" + "---:|" * (len(comps) + 2)]
-    for (_, name), own in zip(ARENA_COMPARATORS, comps, strict=True):
-        ratios = [_pair([_ratio(comp, own)], format_speedup) for comp in comps]
-        if own is None:
-            ratios = [EM_DASH] * len(comps)
-        lines.append(f"> | {name} | {format_seconds(own)} | {' | '.join(ratios)} | {EM_DASH} |")
+def _table_separator(header: str) -> str:
+    """The separator under `header`: a left-aligned name column, then right-aligned numbers."""
+    return "|---|" + "---:|" * (header.count("|") - 2)
 
+
+def render_host_table(host: HostWalls) -> list[str]:
+    """The README release-history table for one host: newest release first, comparators last."""
+    comps = [host.comparators[label] for label, _ in ARENA_COMPARATORS]
+    first_dense = next((row.version for row in host.releases if row.dense), None)
+    rows: list[str] = []
     prev_stock = host.comparators["bwa-mem2-upstream"]
     prev_fast: float | None = None
     for index, row in enumerate(host.releases):
@@ -320,14 +328,22 @@ def render_host_table(host: HostWalls) -> list[str]:
             cells = [f"**{cell}**" for cell in cells]
         else:
             name = f"{row.version}{star}"
-        lines.append(f"> | {name} | {' | '.join(cells)} |")
+        if row.version == first_dense:
+            cells[-1] += " †"
+        rows.append(f"| {name} | {' | '.join(cells)} |")
         prev_stock = row.stock_wall
         if row.fast_wall is not None:
             prev_fast = row.fast_wall
+    lines = [_HOST_HEADER, _table_separator(_HOST_HEADER), *reversed(rows)]
+    for (_, name), own in zip(ARENA_COMPARATORS, comps, strict=True):
+        ratios = [_pair([_ratio(comp, own)], format_speedup) for comp in comps]
+        if own is None:
+            ratios = [EM_DASH] * len(comps)
+        lines.append(f"| `{name}` | {format_seconds(own)} | {' | '.join(ratios)} | {EM_DASH} |")
     return lines
 
 
-def render_headline_row(label: str, host: HostWalls) -> str:
+def _render_headline_row(label: str, host: HostWalls) -> str:
     """The README headline-table row for one host: the candidate vs each comparator."""
     current = host.releases[-1]
     walls = [current.stock_wall, current.fast_wall]
@@ -338,51 +354,150 @@ def render_headline_row(label: str, host: HostWalls) -> str:
     return f"| {label} | {_pair(walls, format_seconds)} | {' | '.join(vs)} |"
 
 
-def _table_span(lines: list[str], heading: str, next_heading: str | None) -> tuple[int, int]:
-    """``[first, end)`` of the release table under `heading`, before `next_heading`."""
-    start = next((i for i, line in enumerate(lines) if re.search(heading, line)), None)
-    if start is None:
-        raise ValueError(f"README has no section matching {heading!r}")
-    stop = len(lines)
-    if next_heading is not None:
-        following = (i for i in range(start + 1, len(lines)) if re.search(next_heading, lines[i]))
-        found = next(following, None)
-        if found is None:
-            raise ValueError(f"README has no section matching {next_heading!r}")
-        stop = found
-    stop = next((i for i in range(start + 1, stop) if re.match(r"^#{1,6}\s", lines[i])), stop)
-    for line in lines[start + 1 : stop]:
-        if re.match(r"^\s*>\s*\|", line) and not line.startswith(_TABLE_ROW_PREFIX):
-            raise ValueError(f"README section {heading!r}: unsupported table row prefix")
-    first = next((i for i in range(start + 1, stop) if lines[i].startswith(_TABLE_HEADER)), None)
-    if first is None:
-        raise ValueError(f"README section {heading!r} has no release table")
-    if lines[first] != _HOST_HEADER:
-        # `_table_versions` reads `wall_s` by position, so the columns must be as written.
+def _rounded_speedup(hosts: dict[str, HostWalls], arch: str, comparator: str) -> str:
+    """The candidate's default-mode speedup over `comparator` as a whole number, e.g. ``15x``."""
+    host = hosts[arch]
+    ratio = _ratio(host.comparators[comparator], host.releases[-1].stock_wall)
+    # Below 2x a whole number hides too much ("1x faster"), so the sentence needs rewriting.
+    if ratio is None or ratio < 2:  # noqa: PLR2004
         raise ValueError(
-            f"README section {heading!r}: release table header must be {_HOST_HEADER!r}, "
-            f"found {lines[first]!r}"
+            f"{arch}: speedup over {comparator} is {format_speedup(ratio)}, which the README's "
+            "rounded claim cannot state; change the wording in `_claim` (report/readme_tables.py)"
         )
-    if first + 1 >= stop or not lines[first + 1].startswith("> |---|"):
-        raise ValueError(f"README section {heading!r}: release table header has no separator")
-    end = first
-    while end < stop and lines[end].startswith(_TABLE_ROW_PREFIX):
-        end += 1
-    # A blank line inside the table would end it early and leave the rest behind.
-    if any(lines[i].startswith(_TABLE_ROW_PREFIX) for i in range(end, stop)):
-        raise ValueError(f"README section {heading!r}: release table is split by a blank line")
-    return first, end
+    return f"{math.floor(ratio + 0.5)}x"  # `round` would take 14.5 down to 14
+
+
+def _claim(hosts: dict[str, HostWalls]) -> str:
+    """The rounded speedups, shared by the introduction and the Performance section."""
+    return (
+        f"about {_rounded_speedup(hosts, 'm8a', 'bwa')} faster than `bwa` and "
+        f"{_rounded_speedup(hosts, 'm8a', 'bwa-mem2-upstream')} faster than `bwa-mem2` on x86, "
+        f"and about {_rounded_speedup(hosts, 'm8g', 'bwa')} faster than `bwa` on Arm"
+    )
+
+
+def _render_claim(hosts: dict[str, HostWalls]) -> list[str]:
+    """The introduction's one-sentence speed claim."""
+    return [
+        f"On a human whole genome it is {_claim(hosts)}, using an optional denser index "
+        "([Performance](#performance))."
+    ]
+
+
+def _render_headline(hosts: dict[str, HostWalls], version: str) -> list[str]:
+    """The Performance section's claim, its conditions, and the current release's table."""
+    for arch, _ in README_HOSTS:
+        current = hosts[arch].releases[-1]
+        if current.fast_wall is None or current.fast_wall >= current.stock_wall:
+            raise ValueError(
+                f"{arch}: {version}'s --fast wall is not below its default wall, so the README "
+                "cannot say `--fast` is faster; change the wording in `_render_headline` "
+                "(report/readme_tables.py)"
+            )
+    return [
+        f"**bwa-mem3 is {_claim(hosts)}.** `--fast` is faster still, but "
+        f"[changes some alignments]({_MODES_ANCHOR}).",
+        "",
+        f"Measured with {version} on 5M human whole-genome read pairs (`wgs-5M`) at 16 threads, "
+        f"against `bwa` {BWA_PIN} and `bwa-mem2` {BWA_MEM2_PIN}:",
+        "",
+        _HEADLINE_HEADER,
+        _table_separator(_HEADLINE_HEADER),
+        *(_render_headline_row(label, hosts[arch]) for arch, label in README_HOSTS),
+    ]
+
+
+def _render_trend(hosts: dict[str, HostWalls]) -> list[str]:
+    """How default-mode wall time changed from the first dense-index release to the newest.
+
+    Only dense-index releases are compared: a ratio across the change of index would credit
+    the code with the index's share.
+    """
+    versions = {arch: [r.version for r in hosts[arch].releases if r.dense] for arch in hosts}
+    if versions["m8a"] != versions["m8g"]:
+        raise ValueError(
+            f"the two hosts timed different dense-index releases: {versions} (a narrowed "
+            "arena?); use the full bless arena"
+        )
+    spans: list[str] = []
+    for arch, place in (("m8a", "x86"), ("m8g", "Arm")):
+        dense = [row for row in hosts[arch].releases if row.dense]
+        first, last = dense[0].stock_wall, dense[-1].stock_wall
+        if round(first / last, 2) <= 1:  # as printed, so never "1.00x faster"
+            raise ValueError(
+                f"{arch}: {dense[-1].version} is not faster than {dense[0].version}, so the "
+                "README's trend sentence does not hold; change the wording in `_render_trend` "
+                "(report/readme_tables.py)"
+            )
+        spans.append(
+            f"from {format_seconds(first)} s to {format_seconds(last)} s on {place} "
+            f"({format_speedup(first / last)} faster)"
+        )
+    dense = [row for row in hosts["m8a"].releases if row.dense]
+    return [
+        "Each time a release ships, every earlier release and the other aligners (`bwa-mem2` on "
+        f"x86 only) are timed again on the same two hosts. Over the {len(dense)} releases "
+        f"timed on the denser index, {dense[0].version} to {dense[-1].version}, default-mode "
+        f"wall time went {' and '.join(spans)}."
+    ]
+
+
+def _block_span(lines: list[str], name: str) -> tuple[int, int]:
+    """``[first, end)`` of the lines between the ``FG-PERF-<name>`` markers."""
+    found = []
+    for edge in ("start", "end"):
+        marker = f"<!-- FG-PERF-{name}:{edge} -->"
+        at = [i for i, line in enumerate(lines) if marker in line]
+        if len(at) != 1 or lines[at[0]] != marker:
+            raise ValueError(
+                f"README marker {marker!r} must appear exactly once, on a line of its own; "
+                f"found on {len(at)} line(s)"
+            )
+        found.append(at[0])
+    start, end = found
+    if end < start:
+        raise ValueError(f"README markers FG-PERF-{name} are in the wrong order")
+    if any(lines[i].startswith("|") for i in (start - 1, end + 1) if 0 <= i < len(lines)):
+        raise ValueError(f"README markers FG-PERF-{name} cut a table in two")
+    return start + 1, end
+
+
+def _check_replaceable(name: str, old: list[str], new: list[str]) -> None:
+    """Refuse to replace a block that holds more than an earlier run wrote there.
+
+    A marker moved by hand can take in hand-written text, which replacing the block would
+    delete without a word.
+    """
+    ends_in_table = [bool(block) and block[-1].startswith("|") for block in (old, new)]
+    if old and (
+        len(old) > len(new)
+        or ends_in_table[0] != ends_in_table[1]
+        or any("<!--" in line for line in old)
+    ):
+        raise ValueError(
+            f"README block FG-PERF-{name} holds text this command did not write; move it "
+            "outside the markers"
+        )
 
 
 def _table_versions(lines: list[str]) -> dict[str, bool]:
-    """Each release row's version, mapped to whether its ``wall_s`` shows a ``--fast`` wall."""
+    """Each release row's version, mapped to whether its wall time shows a ``--fast`` wall.
+
+    `lines` must be one whole history table, so that no row the README shows is overlooked
+    and then silently dropped.
+    """
+    if not lines or lines[0] != _HOST_HEADER:
+        # The wall time is read by position, so the columns must be as written.
+        raise ValueError(f"README history table header must be {_HOST_HEADER!r}, found {lines[:1]}")
+    if lines[1:2] != [_table_separator(_HOST_HEADER)]:
+        raise ValueError(f"README history table has a malformed separator: {lines[1:2]}")
     versions: dict[str, bool] = {}
-    for line in lines[2:]:  # The validated header and separator are not data rows.
+    for line in lines[2:]:
         cells = line.split("|")
-        if len(cells) < 4:  # noqa: PLR2004 -- the blockquote marker, release and wall_s
-            raise ValueError(f"README release row has no wall_s cell: {line!r}")
+        if not line.startswith("| ") or len(cells) != _HOST_HEADER.count("|") + 1:
+            raise ValueError(f"README history table has a malformed row: {line!r}")
         name = cells[1].strip()
-        if name in {display for _, display in ARENA_COMPARATORS}:
+        if name in _COMPARATOR_ROWS:
             continue
         if (m := _ROW_NAME.fullmatch(name)) is None:
             raise ValueError(f"README has an unreadable release row: {line!r}")
@@ -393,126 +508,62 @@ def _table_versions(lines: list[str]) -> dict[str, bool]:
     return versions
 
 
-def _headline_rows(lines: list[str]) -> dict[str, int]:
-    """Line index of each headline row, found only inside the headline table.
-
-    The header must name the comparators in `ARENA_COMPARATORS` order, which is the order
-    `render_headline_row` writes them: a README whose columns were reordered or dropped
-    would otherwise get every ratio under the wrong aligner.
-    """
-    headers = [i for i, line in enumerate(lines) if re.match(r"^\s*\|\s*arch\s*\|", line)]
-    if len(headers) != 1 or lines[headers[0]] != _HEADLINE_HEADER:
-        found = [lines[i] for i in headers]
+def _check_nothing_dropped(arch: str, old: dict[str, bool], new: dict[str, bool]) -> None:
+    """Refuse to delete a release, or a ``--fast`` wall, that the README already shows."""
+    dropped = sorted(set(old) - set(new))
+    if dropped:
         raise ValueError(
-            f"README headline table header must appear exactly once, as {_HEADLINE_HEADER!r}; "
-            f"found {found}"
+            f"{arch}: the README lists {dropped} but the arena has no measurement for "
+            "them (a narrowed arena?); use the full bless arena"
         )
-    header = headers[0]
-    separator = lines[header + 1] if header + 1 < len(lines) else ""
-    if not _SEPARATOR.match(separator) or separator.count("|") != _HEADLINE_HEADER.count("|"):
-        # Without it the rows still sit under the header, but nothing renders as a table.
+    lost_fast = sorted(v for v, has_fast in old.items() if has_fast and not new[v])
+    if lost_fast:
         raise ValueError(
-            f"README headline table separator under the header is missing or malformed: "
-            f"{separator!r}"
+            f"{arch}: the README has --fast walls for {lost_fast} but the arena has no "
+            "--fast measurement for them (a narrowed arena?); use the full bless arena"
         )
-    end = header + 2
-    while end < len(lines) and lines[end].lstrip().startswith("|"):
-        end += 1
-    rows: dict[str, int] = {}
-    for label in HEADLINE_ROWS.values():
-        found_at = [
-            i
-            for i in range(header + 2, end)
-            if re.match(rf"^\s*\|\s*{re.escape(label)}\s*\|", lines[i])
-        ]
-        if len(found_at) != 1:
-            raise ValueError(
-                f"README headline row '| {label} |' found {len(found_at)} times, not 1"
-            )
-        rows[label] = found_at[0]
-    return rows
 
 
-def _move_prose(text: str, previous: str, new: str, rounds: tuple[int, int]) -> str:
-    """Move the README's current-release and stride-2 range markers to `new`.
-
-    Each marker must be present exactly as the previous release left it; a README whose
-    prose has drifted fails loudly rather than being half-updated. When `previous` is
-    `new` (a rerun) nothing moves, but every marker is still checked. `rounds` is the
-    (candidate block, other blocks) round count the arena ran, which the README states.
-    """
-    headline_rounds, context_rounds = rounds
-    star = r"\*"
-    edits = (
-        (f"current release ({previous}{star})", f"current release ({new}{star})"),
-        (f"{star} {previous}, like v0.13.0 through ", f"{star} {new}, like v0.13.0 through "),
-        (
-            f"through {previous} are all measured on it in the tables below, "
-            f"so {previous}'s `vs prev`",
-            f"through {new} are all measured on it in the tables below, so {new}'s `vs prev`",
-        ),
-        (
-            f"{headline_rounds} rounds for v0.13.0 through {previous}, {context_rounds} for the",
-            f"{headline_rounds} rounds for v0.13.0 through {new}, {context_rounds} for the",
-        ),
-        (f"{star} v0.13.0 through {previous} rows use", f"{star} v0.13.0 through {new} rows use"),
+def _check_round_prose(readme: str, host: HostWalls) -> None:
+    """Refuse a README whose hand-written round counts are not the ones the arena ran."""
+    expected = (
+        f"median of {host.headline_rounds} rounds for rows marked `*` "
+        f"and of {host.context_rounds} rounds for the others"
     )
-    for old, replacement in edits:
-        # A digit before the marker means it matched inside a longer number ("15 rounds"
-        # for "5 rounds"), which is a different claim, not this marker.
-        if len(re.findall(rf"(?<!\d){re.escape(old)}", text)) != 1 or text.count(old) != 1:
-            raise ValueError(f"README prose marker not found exactly once: {old!r}")
-        text = text.replace(old, replacement)
-    # The footnote's "like v0.13.0 through <the release before previous>," now ends at previous.
-    footnote = rf"(\\\* {re.escape(new)}, like v0\.13\.0 through )v[\d.]+,"
-    if previous == new:
-        count = len(re.findall(footnote, text))
-    else:
-        text, count = re.subn(footnote, rf"\g<1>{previous},", text)
-    if count != 1:
-        raise ValueError("README footnote 'like v0.13.0 through ...' not found")
-    return text
+    if readme.count(expected) != 1:
+        raise ValueError(f"README round counts not found exactly once as {expected!r}")
 
 
 def update_readme(readme: str, hosts: dict[str, HostWalls], version: str) -> str:
-    """Return `readme` with every arena table and the prose markers moved to `version`.
+    """Return `readme` with every ``FG-PERF`` block regenerated for `version`.
 
-    Re-running for the README's current version refreshes the tables and leaves the
-    prose as it is, after checking its markers the same way.
+    Text outside the blocks is never changed.
     """
     if not _VERSION.fullmatch(version):
         raise ValueError(f"--version must look like v0.18.0, got {version!r}")
-    match = _CURRENT_RELEASE.search(readme)
-    if match is None:
-        raise ValueError("README has no 'current release (vX.Y.Z\\*)' headline sentence")
-    previous = match.group(1)
-    lines = readme.split("\n")
-    headings = [heading for _, heading in README_HOSTS]
-    for index, (arch, heading) in enumerate(README_HOSTS):
-        following = headings[index + 1] if index + 1 < len(headings) else None
-        first, end = _table_span(lines, heading, following)
-        table = render_host_table(hosts[arch])
-        old, new = _table_versions(lines[first:end]), _table_versions(table)
-        dropped = sorted(set(old) - set(new))
-        if dropped:
-            raise ValueError(
-                f"{arch}: the README lists {dropped} but the arena has no measurement for "
-                "them (a narrowed arena?); use the full bless arena"
-            )
-        lost_fast = sorted(v for v, has_fast in old.items() if has_fast and not new[v])
-        if lost_fast:
-            raise ValueError(
-                f"{arch}: the README has --fast walls for {lost_fast} but the arena has no "
-                "--fast measurement for them (a narrowed arena?); use the full bless arena"
-            )
-        lines = lines[:first] + table + lines[end:]
-    headline = _headline_rows(lines)
-    for arch, label in HEADLINE_ROWS.items():
-        lines[headline[label]] = render_headline_row(label, hosts[arch])
     # Every host is collected against the same configured round counts.
-    host = hosts[README_HOSTS[0][0]]
-    rounds = (host.headline_rounds, host.context_rounds)
-    return _move_prose("\n".join(lines), previous, version, rounds)
+    _check_round_prose(readme, hosts[README_HOSTS[0][0]])
+    lines = readme.split("\n")
+    blocks: dict[str, list[str]] = {}
+    # First, because a narrowed arena can also break a sentence below, and the error
+    # should name the cause.
+    for arch, _ in README_HOSTS:
+        name, table = f"HISTORY-{arch.upper()}", render_host_table(hosts[arch])
+        first, end = _block_span(lines, name)
+        _check_nothing_dropped(arch, _table_versions(lines[first:end]), _table_versions(table))
+        blocks[name] = table
+    sentences = {
+        "CLAIM": _render_claim(hosts),
+        "HEADLINE": _render_headline(hosts, version),
+        "TREND": _render_trend(hosts),
+    }
+    for name, block in sentences.items():
+        first, end = _block_span(lines, name)
+        _check_replaceable(name, lines[first:end], block)
+    for name, block in (blocks | sentences).items():
+        first, end = _block_span(lines, name)
+        lines[first:end] = block
+    return "\n".join(lines)
 
 
 def generate_readme_tables(  # noqa: PLR0913 -- keyword-only, mirrors the CLI flags
@@ -526,7 +577,7 @@ def generate_readme_tables(  # noqa: PLR0913 -- keyword-only, mirrors the CLI fl
     context_rounds: int,
     out: Path | None,
 ) -> Path:
-    """Rewrite `readme`'s arena tables (to `out`, or in place). Returns the path written.
+    """Rewrite `readme`'s ``FG-PERF`` blocks (to `out`, or in place). Returns the path written.
 
     Nothing is written unless every check passes.
     """
@@ -547,7 +598,8 @@ def generate_readme_tables(  # noqa: PLR0913 -- keyword-only, mirrors the CLI fl
 __all__ = [
     "collect_host_walls",
     "generate_readme_tables",
-    "render_headline_row",
+    "BWA_MEM2_PIN",
+    "BWA_PIN",
     "render_host_table",
     "update_readme",
 ]

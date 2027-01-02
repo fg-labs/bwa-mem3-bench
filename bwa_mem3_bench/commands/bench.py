@@ -228,14 +228,15 @@ def readme_tables(
 ) -> None:
     """Rewrite bwa-mem3's README performance tables from a bless's arena.
 
-    Replaces every cell of the README's headline table and its per-host
-    release-history tables (m8g, m8a) with this arena's median walls, and moves
-    the prose's "current release" and "v0.13.0 through vX.Y.Z" markers to
-    `version`. Every cell changes, not just the new row, because the arena
+    Regenerates the README's ``FG-PERF`` blocks: the speed claims, the
+    current-release table, the trend sentence and the per-host release-history
+    tables (m8a, m8g). Every cell changes, not just the new row, because the arena
     re-measures every release. Fails without writing if the arena is not
     collected or narrowed for a README host, did not run on the stride-2 index the
-    README describes, or the README's tables, headline table or prose markers have
-    drifted. See docs/RELEASE.md (the bwa-mem3 README step).
+    README describes, or the README's markers, history tables or round counts have
+    drifted, or a generated sentence would not hold (a speedup under 2x, a ``--fast``
+    no faster than the default, or no gain since the first dense-index release).
+    See docs/RELEASE.md (the bwa-mem3 README step).
 
     :param fg_labs_sha: the blessed candidate SHA whose arena rows to use.
     :param version: the release the candidate shipped as, e.g. ``v0.18.0``.
