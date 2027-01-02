@@ -16,6 +16,9 @@ output through a pipe. A run that fails is recorded and the job goes on, except 
 warmup, without which nothing after it could be used. A run whose output holds another
 number of reads than the warmup's has failed too: every arm aligns the same reads.
 
+Unlike the 5M arena, the other indexes are dropped from the page cache before the warmup
+and at every index switch (`AnchorJobRunner.load_index`).
+
 The SMEM lockstep width is left at each build's own default. The 5M arena pins it for
 every build from a probe of the candidate; here that would make the anchor's speed
 depend on which candidate shared its job.
@@ -208,6 +211,21 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def drop_from_page_cache(path: Path) -> None:
+    """Free the memory holding Linux's cached copy of a file; the file is untouched.
+
+    Written back first, as only clean pages can be dropped. Does nothing off Linux.
+    """
+    if sys.platform != "linux":
+        return
+    try:
+        with path.open("rb") as handle:
+            os.fsync(handle.fileno())
+            os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except OSError as exc:
+        log(f"WARNING: could not write back {path} and drop it from cache: {exc}")
+
+
 class AnchorJobRunner:
     """Runs one job's schedule and writes its outputs into `out_dir`."""
 
@@ -367,10 +385,18 @@ class AnchorJobRunner:
     def load_index(self, arm: AnchorArm) -> float:
         """Read the arm's index and the reads into the page cache; the seconds it took.
 
-        When the index differs from the last run's, memory is first filled and freed, to
-        evict the old one.
+        When the index differs from the last run's, every other index is dropped from the
+        page cache first. Then memory is filled and freed, to leave it in large blocks for
+        huge pages. That step alone leaves some of the old index behind, and on a 64 GB
+        host the run then has too little free memory: it reclaims pages while it is timed,
+        and gets fewer huge pages.
         """
         begun = time.monotonic()
+        files = self.index_files(arm)
+        if self.loaded_family != arm.family:
+            scheduled = {file for run in self.schedule.runs() for file in self.index_files(run.arm)}
+            for file in sorted(scheduled - set(files)):
+                drop_from_page_cache(Path(file))
         if self.loaded_family not in (None, arm.family) and self.settings.balloon_mb:
             subprocess.run(  # noqa: S603 -- fixed args
                 [  # noqa: S607
@@ -385,7 +411,6 @@ class AnchorJobRunner:
                 capture_output=True,
             )
         self.loaded_family = arm.family
-        files = index_files(arm, self.settings.ref, self.settings.dense_ref)
         for _ in range(self.settings.prewarm_passes):
             subprocess.run(  # noqa: S603 -- fixed args
                 ["cat", *files, *self.settings.fastqs],  # noqa: S607
@@ -393,6 +418,10 @@ class AnchorJobRunner:
                 stdout=subprocess.DEVNULL,
             )
         return time.monotonic() - begun
+
+    def index_files(self, arm: AnchorArm) -> list[str]:
+        """The index files the arm reads."""
+        return index_files(arm, self.settings.ref, self.settings.dense_ref)
 
     def primary_count(self, bam: Path) -> int | None:
         """Primary records in `bam`, or None if it cannot be read."""
@@ -423,13 +452,14 @@ class AnchorJobRunner:
         return self.out_dir / f"keep.{label}.bam"
 
     def keep_bam(self, bam: Path, label: str) -> None:
-        """Keep a run's alignments on disk, out of the page cache the next run needs."""
+        """Keep a run's alignments on disk, out of the page cache the next run needs.
+
+        A failure to write them back is only logged: it must not end a job whose timings
+        are good.
+        """
         kept = self.kept_bam(label)
         bam.replace(kept)
-        if sys.platform == "linux":
-            with kept.open("rb") as handle:
-                os.fsync(handle.fileno())
-                os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        drop_from_page_cache(kept)
 
     def probe(self, phase: str, seconds: float, probes: TextIO, meminfo: TextIO) -> None:
         """Record the host's memory speed and page-cache state."""

@@ -52,7 +52,7 @@ mkdir -p "$(dirname "$target")"
 cp "$4" "$target"
 """,
 }
-ALIGNERS = ("bwa", "minibwa", "bwa-mem2.fg-labs", "bwa-mem3.v180", "bwa-mem3.v190")
+ALIGNERS = ("bwa", "minibwa", "bwa-mem2.fg-labs", "bwa-mem3.v120", "bwa-mem3.v180", "bwa-mem3.v190")
 
 
 def install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

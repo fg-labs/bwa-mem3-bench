@@ -189,7 +189,8 @@ arena:
 # The anchored arena (`submit-arena-anchor`, workflow/rules/arena_anchor.smk): each arm
 # timed on a long sample against one fixed release, run between the arms on the same host.
 # Every result is a ratio to that release, so separate jobs combine and a new release
-# needs only its own jobs. Hosts, threads, probes and index handling come from `arena`.
+# needs only its own jobs. Hosts, threads, probes and index handling come from `arena`,
+# except that each index switch also drops the other indexes from the page cache.
 arena_anchor:
   # 19,971,300 pairs: long enough that start-up is ~2% of the fastest arm's run. A change
   # needs a new `scale` in arena_anchor_estimates.yaml.

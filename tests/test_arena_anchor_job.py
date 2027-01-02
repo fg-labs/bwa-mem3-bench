@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import subprocess
 import tarfile
 from collections import Counter
@@ -28,6 +29,7 @@ from bwa_mem3_bench.arena_anchor_job import (
     JobSettings,
     arm_command,
     compare_bams,
+    drop_from_page_cache,
     dump_job,
     load_job,
     main,
@@ -316,6 +318,81 @@ def test_a_lost_repeat_of_the_anchor_is_reported_short(tmp_path: Path) -> None:
     assert json.loads((out / "status.json").read_text())["short"] == {"anchor-repeat": 1}
 
 
+def test_other_indexes_leave_the_page_cache_before_an_index_switch(
+    tmp_path: Path, calls: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def dropped(path: Path) -> None:
+        with calls.open("a") as handle:
+            handle.write(f"drop {path}\n")
+
+    monkeypatch.setattr(arena_anchor_job, "drop_from_page_cache", dropped)
+    # bwa and v120 share one file, which a switch between them must keep.
+    schedule = _schedule(("bwa",), ("minibwa",), ("v120",), ("v180",))
+    _run(tmp_path, _settings(tmp_path), schedule)
+    lines = calls.read_text().splitlines()
+    runs = [run.arm for run in schedule.runs()]
+    indexes = [set(index_files(arm, "stock/ref.fa", "dense/ref.fa")) for arm in runs]
+    steps: list[list[str]] = [[]]
+    for line in lines:
+        steps[-1].append(line)
+        if line.startswith("samtools"):
+            steps.append([])
+    assert len(steps) == len(runs) + 1
+    previous: set[str] = set()
+    for step, index in zip(steps, indexes, strict=False):
+        drops = {line.removeprefix("drop ") for line in step if line.startswith("drop ")}
+        assert drops == (set() if index == previous else set().union(*indexes) - index)
+        # The other indexes go first, then memory is filled, then the new index is read.
+        kinds = list(dict.fromkeys(line.split()[0] for line in step))
+        expected = ["cat"] if index == previous else ["drop", "dd", "cat"] if previous else ["drop"]
+        assert kinds[: len(expected)] == expected
+        previous = index
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_a_dropped_file_is_written_back_first_and_left_alone_off_linux(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    done: list[tuple[object, ...]] = []
+    monkeypatch.setattr(arena_anchor_job.sys, "platform", platform)
+    monkeypatch.setattr(os, "POSIX_FADV_DONTNEED", 4, raising=False)
+    monkeypatch.setattr(os, "fsync", lambda fd: done.append(("fsync", os.fstat(fd).st_ino)))
+    monkeypatch.setattr(
+        os,
+        "posix_fadvise",
+        lambda fd, *args: done.append(("fadvise", os.fstat(fd).st_ino, *args)),
+        raising=False,
+    )
+    path = tmp_path / "index"
+    path.write_text("index")
+    drop_from_page_cache(path)
+    inode = path.stat().st_ino
+    expected = [("fsync", inode), ("fadvise", inode, 0, 0, 4)]
+    assert done == (expected if platform == "linux" else [])
+    assert path.read_text() == "index"
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_file_that_cannot_be_dropped_is_only_reported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exists: bool,
+) -> None:
+    def refuse(*_: object) -> None:
+        raise OSError("refused")
+
+    monkeypatch.setattr(arena_anchor_job.sys, "platform", "linux")
+    monkeypatch.setattr(os, "POSIX_FADV_DONTNEED", 4, raising=False)
+    monkeypatch.setattr(os, "posix_fadvise", refuse, raising=False)
+    path = tmp_path / "index"
+    if exists:
+        path.write_text("index")
+    drop_from_page_cache(path)
+    captured = capsys.readouterr()
+    assert "WARNING: could not write back" in captured.out + captured.err
+
+
 def test_time_before_the_program_started_counts_towards_the_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -354,6 +431,19 @@ def test_pairs_are_compared_on_the_last_round(
     (entry,) = json.loads((out / "identity.json").read_text())
     assert (entry["new"], entry["previous"], entry["result"]) == (*pair, result)
     assert not list(out.glob("keep.*"))
+
+
+def test_kept_alignments_leave_the_page_cache(
+    tmp_path: Path, calls: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dropped: list[str] = []
+    monkeypatch.setattr(
+        arena_anchor_job, "drop_from_page_cache", lambda path: dropped.append(path.name)
+    )
+    pair = ("fg-labs-default", "v190")
+    _run(tmp_path, _settings(tmp_path, pairs=(pair,)), _schedule(pair))
+    kept = sorted(name for name in dropped if name.startswith("keep."))
+    assert kept == sorted(f"keep.{label}.bam" for label in pair)
 
 
 def test_a_pair_whose_last_round_never_ran_is_not_compared(
