@@ -8,15 +8,19 @@ from pathlib import Path
 
 import pytest
 
+from bwa_mem3_bench import REPO_ROOT
 from bwa_mem3_bench.cli import main
 from bwa_mem3_bench.commands import _bless_release, bench
 from bwa_mem3_bench.report.readme_tables import (
+    BWA_MEM2_PIN,
+    BWA_PIN,
     collect_host_walls,
     generate_readme_tables,
     render_host_table,
     update_readme,
 )
 from bwa_mem3_bench.storage.sqlite import connect, upsert_arena, upsert_run
+from bwa_mem3_bench.workflow_config import load_config
 
 SHA = "feedface"
 STRIDE = 2  # the shipped arena config (dense_sa_shift: 1)
@@ -63,33 +67,77 @@ _ROWS: list[Row] = [
     ],
 ]
 
-_README = """\
+_HEADER = (
+    "| release | wall time (s) | vs `bwa` | vs `bwa-mem2` | vs `minibwa` | vs previous release |"
+)
+_SEPARATOR = "|---|---:|---:|---:|---:|---:|"
+# One old row per host, each on its own line so a test can replace it.
+_OLD_M8A = "| `bwa` | 1.00 | 1.00x | 1.00x | 1.00x | — |"
+_OLD_M8G = "| `bwa` | 1.00 | 1.00x | — | 1.00x | — |"
+_ROUNDS = (
+    "- Each time is the median of 5 rounds for rows marked `*` and of 2 rounds for the others."
+)
+_README = f"""\
+# bwa-mem3
+
+An aligner.
+
+<!-- FG-PERF-CLAIM:start -->
+old claim
+<!-- FG-PERF-CLAIM:end -->
+
 ## Performance
 
-Wall-clock speedup of the current release (v0.9.0\\*) against `bwa`. Cells are `stock / --fast`.
+<!-- FG-PERF-HEADLINE:start -->
+old headline
 
-| arch | wall_s | vs bwa | vs bwa-mem2 | vs minibwa |
-|---|---:|---:|---:|---:|
-| ARM | 1.00 / 1.00 | 1.00x / 1.00x | — | 1.00x / 1.00x |
-| x86 | 1.00 / 1.00 | 1.00x / 1.00x | 1.00x / 1.00x | 1.00x / 1.00x |
+| old | row |
+<!-- FG-PERF-HEADLINE:end -->
 
-\\* v0.9.0, like v0.13.0 through v0.8.0, uses the dense index. v0.13.0 through v0.9.0 are all \
-measured on it in the tables below, so v0.9.0's `vs prev` is a like-for-like comparison.
+Hand-written caption.
 
-> **Graviton4 (m8g, arm64/NEON)**
->
-> | release | wall_s | vs bwa | vs bwa-mem2 | vs minibwa | vs prev |
-> |---|---:|---:|---:|---:|---:|
-> | bwa | 1.00 | 1.00x | — | 1.00x | — |
->
-> **AMD (m8a, x86-64/AVX-512)**
->
-> | release | wall_s | vs bwa | vs bwa-mem2 | vs minibwa | vs prev |
-> |---|---:|---:|---:|---:|---:|
-> | bwa | 1.00 | 1.00x | 1.00x | 1.00x | — |
->
-> 5 rounds for v0.13.0 through v0.9.0, 2 for the rest. \\* v0.13.0 through v0.9.0 rows use it.
+### Speed by release
+
+<!-- FG-PERF-TREND:start -->
+old trend
+<!-- FG-PERF-TREND:end -->
+
+<details>
+
+{_ROUNDS}
+
+<!-- FG-PERF-HISTORY-M8A:start -->
+{_HEADER}
+{_SEPARATOR}
+{_OLD_M8A}
+<!-- FG-PERF-HISTORY-M8A:end -->
+
+<!-- FG-PERF-HISTORY-M8G:start -->
+{_HEADER}
+{_SEPARATOR}
+{_OLD_M8G}
+<!-- FG-PERF-HISTORY-M8G:end -->
+
+</details>
+
+| key | value |
+|---|---|
+| x86 | unrelated |
 """
+_BLOCKS = ("CLAIM", "HEADLINE", "TREND", "HISTORY-M8A", "HISTORY-M8G")
+
+
+def _block_text(readme: str, name: str) -> str:
+    """The text between one block's markers."""
+    start, end = f"<!-- FG-PERF-{name}:start -->\n", f"\n<!-- FG-PERF-{name}:end -->"
+    return readme.split(start, maxsplit=1)[1].split(end, maxsplit=1)[0]
+
+
+def _outside_blocks(readme: str) -> str:
+    """`readme` with every block's content removed."""
+    for name in _BLOCKS:
+        readme = readme.replace(_block_text(readme, name), "")
+    return readme
 
 
 def _block(label: str) -> str:
@@ -161,30 +209,32 @@ def _generate(
 
 def test_host_table_rows_and_ratios(tmp_path: Path) -> None:
     assert render_host_table(_hosts(_db(tmp_path))["m8a"]) == [
-        "> | release | wall_s | vs bwa | vs bwa-mem2 | vs minibwa | vs prev |",
-        "> |---|---:|---:|---:|---:|---:|",
-        "> | bwa | 200.00 | 1.00x | 0.62x | 0.20x | — |",
-        "> | bwa-mem2 | 125.00 | 1.60x | 1.00x | 0.32x | — |",
-        "> | minibwa | 40.00 | 5.00x | 3.12x | 1.00x | — |",
-        # The first release's stock predecessor is upstream bwa-mem2: 125 / 100.
-        "> | v0.2.1 | 100.00 | 2.00x | 1.25x | 0.40x | 1.250x |",
-        # No fast predecessor yet, so only the stock vs prev.
-        "> | v0.7.0 | 80.00 / 40.00 | 2.50x / 5.00x | 1.56x / 3.12x | 0.50x / 1.00x | 1.250x |",
-        # The interim 394f8f8 build is skipped: v0.8.0's predecessor is v0.7.0 (80 / 64).
-        "> | v0.8.0 | 64.00 / 32.00 | 3.12x / 6.25x | 1.95x / 3.91x | 0.62x / 1.25x"
-        " | 1.250x / 1.250x |",
-        "> | v0.13.0\\* | 50.00 / 25.00 | 4.00x / 8.00x | 2.50x / 5.00x | 0.80x / 1.60x"
-        " | 1.280x / 1.280x |",
-        "> | **v0.10.0**\\* | **40.00 / 20.00** | **5.00x / 10.00x** | **3.12x / 6.25x**"
+        _HEADER,
+        _SEPARATOR,
+        # Newest release first.
+        "| **v0.10.0**\\* | **40.00 / 20.00** | **5.00x / 10.00x** | **3.12x / 6.25x**"
         " | **1.00x / 2.00x** | **1.250x / 1.250x** |",
+        # The first dense-index release: its ratio includes the change of index, hence the dagger.
+        "| v0.13.0\\* | 50.00 / 25.00 | 4.00x / 8.00x | 2.50x / 5.00x | 0.80x / 1.60x"
+        " | 1.280x / 1.280x † |",
+        # The interim 394f8f8 build is skipped: v0.8.0's predecessor is v0.7.0 (80 / 64).
+        "| v0.8.0 | 64.00 / 32.00 | 3.12x / 6.25x | 1.95x / 3.91x | 0.62x / 1.25x"
+        " | 1.250x / 1.250x |",
+        # No fast predecessor yet, so only the stock ratio.
+        "| v0.7.0 | 80.00 / 40.00 | 2.50x / 5.00x | 1.56x / 3.12x | 0.50x / 1.00x | 1.250x |",
+        # The first release's stock predecessor is upstream bwa-mem2: 125 / 100.
+        "| v0.2.1 | 100.00 | 2.00x | 1.25x | 0.40x | 1.250x |",
+        "| `bwa` | 200.00 | 1.00x | 0.62x | 0.20x | — |",
+        "| `bwa-mem2` | 125.00 | 1.60x | 1.00x | 0.32x | — |",
+        "| `minibwa` | 40.00 | 5.00x | 3.12x | 1.00x | — |",
     ]
 
 
 def test_host_without_bwa_mem2_leaves_its_cells_blank(tmp_path: Path) -> None:
     table = render_host_table(_hosts(_db(tmp_path))["m8g"])
-    assert table[3] == "> | bwa-mem2 | — | — | — | — | — |"
+    assert table[-2] == "| `bwa-mem2` | — | — | — | — | — |"
     # No bwa-mem2 seed, so the first release has no predecessor.
-    assert table[5] == "> | v0.2.1 | 200.00 | 2.00x | — | 0.40x | — |"
+    assert table[-4] == "| v0.2.1 | 200.00 | 2.00x | — | 0.40x | — |"
 
 
 def test_walls_are_rep_medians_and_ratios_use_the_printed_walls(tmp_path: Path) -> None:
@@ -205,28 +255,47 @@ def test_walls_are_rep_medians_and_ratios_use_the_printed_walls(tmp_path: Path) 
             for rep, w in enumerate((9.0, 2.003, 1.0, 9.5, 2.004), 1)
         ]
     table = render_host_table(_hosts(_db(tmp_path, rows))["m8a"])
-    assert table[-1].startswith("> | **v0.10.0**\\* | **2.00 / 20.00** |")
-    assert table[-1].endswith("| **1.250x / 1.250x** |")
+    assert table[2].startswith("| **v0.10.0**\\* | **2.00 / 20.00** |")
+    assert table[2].endswith("| **1.250x / 1.250x** |")
 
 
-def test_update_readme_rewrites_tables_and_moves_prose(tmp_path: Path) -> None:
+def test_update_readme_rewrites_every_block_and_nothing_else(tmp_path: Path) -> None:
     readme = tmp_path / "README.md"
     readme.write_text(_README, encoding="utf-8")
     _generate(_db(tmp_path), readme)
     text = readme.read_text(encoding="utf-8")
-    assert "> | bwa | 1.00 |" not in text
-    assert "current release (v0.10.0\\*)" in text
-    assert "\\* v0.10.0, like v0.13.0 through v0.9.0, uses" in text
-    assert "so v0.10.0's `vs prev`" in text
-    assert "5 rounds for v0.13.0 through v0.10.0," in text
-    assert "\\* v0.13.0 through v0.10.0 rows use" in text
-    assert "| ARM | 80.00 / 40.00 | 5.00x / 10.00x | — | 1.00x / 2.00x |" in text
-    assert "| x86 | 40.00 / 20.00 | 5.00x / 10.00x | 3.12x / 6.25x | 1.00x / 2.00x |" in text
-    # Each host's table lands under its own heading: m8g's candidate wall is doubled.
-    m8g, m8a = text.split("**AMD (m8a")
-    assert "> | **v0.10.0**\\* | **80.00 / 40.00** |" in m8g
-    assert "> | **v0.10.0**\\* | **40.00 / 20.00** |" in m8a
-    assert text.count("> |---|---:|---:|---:|---:|---:|") == 2  # noqa: PLR2004
+    assert _outside_blocks(text) == _outside_blocks(_README)
+    claim = (
+        "about 5x faster than `bwa` and 3x faster than `bwa-mem2` on x86, "
+        "and about 5x faster than `bwa` on Arm"
+    )
+    assert _block_text(text, "CLAIM") == (
+        f"On a human whole genome it is {claim}, using an optional denser index "
+        "([Performance](#performance))."
+    )
+    assert _block_text(text, "HEADLINE").split("\n") == [
+        f"**bwa-mem3 is {claim}.** `--fast` is faster still, but "
+        "[changes some alignments](#three-ways-to-run-it--plain---compat---fast).",
+        "",
+        "Measured with v0.10.0 on 5M human whole-genome read pairs (`wgs-5M`) at 16 threads, "
+        "against `bwa` 0.7.19 and `bwa-mem2` v2.2.1:",
+        "",
+        "| host | wall time (s) | vs `bwa` | vs `bwa-mem2` | vs `minibwa` |",
+        "|---|---:|---:|---:|---:|",
+        "| x86: AMD (m8a, AVX-512) | 40.00 / 20.00 | 5.00x / 10.00x | 3.12x / 6.25x"
+        " | 1.00x / 2.00x |",
+        "| Arm: Graviton4 (m8g, NEON) | 80.00 / 40.00 | 5.00x / 10.00x | — | 1.00x / 2.00x |",
+    ]
+    assert _block_text(text, "TREND") == (
+        "Each time a release ships, every earlier release and the other aligners (`bwa-mem2` on "
+        "x86 only) are timed again on the same two hosts. Over the 2 releases "
+        "timed on the denser index, v0.13.0 to v0.10.0, default-mode wall "
+        "time went from 50.00 s to 40.00 s on x86 (1.25x faster) and from 100.00 s to 80.00 s "
+        "on Arm (1.25x faster)."
+    )
+    # Each host's table lands in its own block: m8g's candidate wall is doubled.
+    assert "| **v0.10.0**\\* | **40.00 / 20.00** |" in _block_text(text, "HISTORY-M8A")
+    assert "| **v0.10.0**\\* | **80.00 / 40.00** |" in _block_text(text, "HISTORY-M8G")
 
 
 def test_out_writes_elsewhere_and_leaves_readme_alone(tmp_path: Path) -> None:
@@ -235,15 +304,130 @@ def test_out_writes_elsewhere_and_leaves_readme_alone(tmp_path: Path) -> None:
     out = tmp_path / "preview.md"
     assert _generate(_db(tmp_path), readme, out=out) == out
     assert readme.read_text(encoding="utf-8") == _README
-    assert "current release (v0.10.0\\*)" in out.read_text(encoding="utf-8")
+    assert "Measured with v0.10.0 on" in out.read_text(encoding="utf-8")
 
 
-def test_rerun_for_the_same_version_refreshes_tables_only(tmp_path: Path) -> None:
-    text = update_readme(_README, _hosts(_db(tmp_path), version="v0.9.0"), "v0.9.0")
-    assert "> | bwa | 1.00 |" not in text
-    assert "> | **v0.9.0**\\* | **40.00 / 20.00** |" in text
-    assert "current release (v0.9.0\\*)" in text
-    assert "like v0.13.0 through v0.8.0," in text
+def test_rerun_for_the_same_version_changes_nothing(tmp_path: Path) -> None:
+    hosts = _hosts(_db(tmp_path))
+    once = update_readme(_README, hosts, "v0.10.0")
+    assert update_readme(once, hosts, "v0.10.0") == once
+
+
+def test_pins_match_the_image_the_arena_runs() -> None:
+    env = (REPO_ROOT / "docker/build-arg-defaults.env").read_text(encoding="utf-8")
+    pins = dict(line.split("=", 1) for line in env.splitlines() if re.match(r"[A-Z_]+=", line))
+    assert pins["BWA_VERSION"] == BWA_PIN
+    assert pins["UPSTREAM_TAG"] == BWA_MEM2_PIN
+
+
+def test_conditions_match_the_arena_config() -> None:
+    # The headline states both, so an arena run any other way would make it false.
+    arena = load_config(REPO_ROOT / "config").arena
+    assert (arena.sample, arena.threads) == ("wgs-5M", 16)
+
+
+def _with_walls(walls: dict[tuple[str, str], float]) -> list[Row]:
+    """`_ROWS` with the walls of some (arch, label) arms replaced."""
+    return [(*r[:3], walls.get((r[0], r[1]), r[3]), r[4]) for r in _ROWS]
+
+
+def test_claim_rounds_each_hosts_own_speedup(tmp_path: Path) -> None:
+    # 592 / 40 = 14.8x on x86; 920 / 80 = 11.5x on Arm, a half, which rounds up.
+    rows = _with_walls({("m8a", "bwa"): 592.0, ("m8g", "bwa"): 920.0})
+    text = update_readme(_README, _hosts(_db(tmp_path, rows)), "v0.10.0")
+    assert "about 15x faster than `bwa` and 3x" in _block_text(text, "CLAIM")
+    assert "about 12x faster than `bwa` on Arm" in _block_text(text, "CLAIM")
+
+
+def test_trend_starts_at_the_first_dense_release(tmp_path: Path) -> None:
+    rows = [
+        *_ROWS,
+        *[
+            (arch, label, mode, wall, rep)
+            for arch in ("m8a", "m8g")
+            for label, mode, wall in (("v140", "default", 45.0), ("v140-fast", "fast", 22.0))
+            for rep in range(1, HEADLINE_ROUNDS + 1)
+        ],
+    ]
+    dense = {"v140": "bwa-mem2-dense", "v140-fast": "bwa-mem2-dense"}
+    text = update_readme(_README, _hosts(_db(tmp_path, rows, dense)), "v0.10.0")
+    trend = _block_text(text, "TREND")
+    assert "Over the 3 releases timed on the denser index, v0.13.0 to v0.10.0" in trend
+    assert "from 50.00 s to 40.00 s on x86" in trend
+
+
+def test_hosts_with_different_dense_releases_fail(tmp_path: Path) -> None:
+    rows = [r for r in _ROWS if r[0] != "m8g" or not r[1].startswith("v130")]
+    with pytest.raises(ValueError, match="different dense-index releases"):
+        update_readme(_README, _hosts(_db(tmp_path, rows)), "v0.10.0")
+
+
+def test_narrowed_arena_is_named_before_a_sentence_it_breaks(tmp_path: Path) -> None:
+    # Without v0.13.0 the trend has nothing to compare, but the arena is what is wrong.
+    readme = _README.replace(_OLD_M8G, _OLD_M8G.replace("`bwa`", "v0.13.0\\*"))
+    rows = [r for r in _ROWS if not r[1].startswith("v130")]
+    with pytest.raises(ValueError, match=r"the README lists \['v0.13.0'\]"):
+        update_readme(readme, _hosts(_db(tmp_path, rows)), "v0.10.0")
+
+
+@pytest.mark.parametrize("fast", [40.0, 41.0])
+def test_fast_no_faster_than_the_default_fails(tmp_path: Path, fast: float) -> None:
+    rows = _with_walls({("m8a", "fg-labs-fast"): fast})
+    with pytest.raises(ValueError, match="m8a: v0.10.0's --fast wall is not below"):
+        update_readme(_README, _hosts(_db(tmp_path, rows)), "v0.10.0")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        # Each moves one marker so that its block takes in, or cuts through, other text.
+        (
+            "<!-- FG-PERF-TREND:end -->\n\n<details>",
+            "<details>\n<!-- FG-PERF-TREND:end -->",
+            "TREND",
+        ),
+        (
+            "<!-- FG-PERF-HEADLINE:end -->\n\nHand-written caption.",
+            "\nHand-written caption.\n<!-- FG-PERF-HEADLINE:end -->",
+            "HEADLINE",
+        ),
+        (
+            "An aligner.\n\n<!-- FG-PERF-CLAIM:start -->",
+            "<!-- FG-PERF-CLAIM:start -->\nAn aligner.\n",
+            "CLAIM",
+        ),
+        (
+            "<!-- FG-PERF-CLAIM:end -->\n\n## Performance\n\n<!-- FG-PERF-HEADLINE:start -->",
+            "<!-- FG-PERF-HEADLINE:start -->\n<!-- FG-PERF-CLAIM:end -->",
+            "CLAIM",
+        ),
+        (
+            f"{_OLD_M8A}\n<!-- FG-PERF-HISTORY-M8A:end -->",
+            f"<!-- FG-PERF-HISTORY-M8A:end -->\n{_OLD_M8A}",
+            "HISTORY-M8A cut a table in two",
+        ),
+    ],
+)
+def test_moved_marker_fails_rather_than_deleting_text(
+    tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    assert _README.count(old) == 1
+    with pytest.raises(ValueError, match=f"FG-PERF-{message}"):
+        update_readme(_README.replace(old, new), _hosts(_db(tmp_path)), "v0.10.0")
+
+
+def test_speedup_too_small_for_the_rounded_claim_fails(tmp_path: Path) -> None:
+    # bwa at 76 s against the candidate's 40 s is 1.90x, which must not print as "2x".
+    rows = [(*r[:3], 76.0, r[4]) if r[:2] == ("m8a", "bwa") else r for r in _ROWS]
+    with pytest.raises(ValueError, match=r"m8a: speedup over bwa is 1.90x"):
+        update_readme(_README, _hosts(_db(tmp_path, rows)), "v0.10.0")
+
+
+@pytest.mark.parametrize("wall", [80.0, 80.3])  # 80.3 / 80 would print as "1.00x faster"
+def test_trend_that_is_not_a_speedup_fails(tmp_path: Path, wall: float) -> None:
+    rows = [(*r[:3], wall, r[4]) if r[:2] == ("m8g", "v130") else r for r in _ROWS]
+    with pytest.raises(ValueError, match=r"m8g: v0.10.0 is not faster than v0.13.0"):
+        update_readme(_README, _hosts(_db(tmp_path, rows)), "v0.10.0")
 
 
 @pytest.mark.parametrize(
@@ -352,9 +536,10 @@ def test_block_round_count_other_than_the_config_fails(
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        (", 2 for the rest.", ", 3 for the rest."),
+        ("and of 2 rounds", "and of 3 rounds"),
+        (_ROUNDS, f"{_ROUNDS}\n{_ROUNDS}"),
         # "15 rounds" ends in the expected "5 rounds": the whole number must match.
-        ("> 5 rounds for v0.13.0", "> 15 rounds for v0.13.0"),
+        ("median of 5 rounds", "median of 15 rounds"),
     ],
 )
 def test_readme_round_count_that_differs_from_the_arena_fails(
@@ -362,44 +547,35 @@ def test_readme_round_count_that_differs_from_the_arena_fails(
 ) -> None:
     assert _README.count(old) == 1
     readme = _README.replace(old, new)
-    with pytest.raises(ValueError, match="prose marker"):
+    with pytest.raises(ValueError, match="round counts not found"):
         update_readme(readme, _hosts(_db(tmp_path)), "v0.10.0")
 
 
 def test_narrowed_arena_fails(tmp_path: Path) -> None:
     # The README already lists v0.7.0; an arena that did not run it must not delete the row.
     readme = _README.replace(
-        "> | bwa | 1.00 | 1.00x | — | 1.00x | — |",
-        "> | v0.7.0 | 1.00 | 1.00x | — | 1.00x | — |",
+        _OLD_M8G,
+        "| v0.7.0 | 1.00 | 1.00x | — | 1.00x | — |",
     )
     rows = [r for r in _ROWS if not r[1].startswith("v070")]
     with pytest.raises(ValueError, match=r"m8g: the README lists \['v0.7.0'\]"):
         update_readme(readme, _hosts(_db(tmp_path, rows)), "v0.10.0")
 
 
-@pytest.mark.parametrize(
-    ("edit", "message"),
-    [
-        (("5 rounds for v0.13.0 through v0.9.0,", "five rounds,"), "prose marker"),
-        (("| x86 |", "| x86-64 |"), r"'\| x86 \|' found 0 times"),
-        (("| ARM | 1.00", "| **ARM** | 1.00"), r"'\| ARM \|' found 0 times"),
-        (("**AMD (m8a", "**Intel (m7i"), "no section matching"),
-        (("current release (v0.9.0\\*)", "latest release"), "headline sentence"),
-    ],
-)
-def test_drifted_readme_fails(tmp_path: Path, edit: tuple[str, str], message: str) -> None:
-    old, new = edit
-    assert old in _README
-    with pytest.raises(ValueError, match=message):
-        update_readme(_README.replace(old, new, 1), _hosts(_db(tmp_path)), "v0.10.0")
+@pytest.mark.parametrize("name", _BLOCKS)
+@pytest.mark.parametrize("edge", ["start", "end"])
+def test_marker_missing_repeated_or_inline_fails(tmp_path: Path, name: str, edge: str) -> None:
+    hosts = _hosts(_db(tmp_path))
+    marker = f"<!-- FG-PERF-{name}:{edge} -->\n"
+    for replacement in ("", marker * 2, f"> {marker}"):
+        with pytest.raises(ValueError, match=f"FG-PERF-{name}:{edge}.*exactly once"):
+            update_readme(_README.replace(marker, replacement), hosts, "v0.10.0")
 
 
-def test_missing_m8g_table_does_not_overwrite_m8a(tmp_path: Path) -> None:
-    # m8g's table header is gone: the search must stop at the m8a heading, not take m8a's.
-    readme = _README.replace(
-        "> | release | wall_s | vs bwa | vs bwa-mem2 | vs minibwa | vs prev |\n", "", 1
-    )
-    with pytest.raises(ValueError, match="Graviton4.*has no release table"):
+def test_markers_in_the_wrong_order_fail(tmp_path: Path) -> None:
+    start, end = "<!-- FG-PERF-TREND:start -->", "<!-- FG-PERF-TREND:end -->"
+    readme = _README.replace(start, "X").replace(end, start).replace("X", end)
+    with pytest.raises(ValueError, match="FG-PERF-TREND are in the wrong order"):
         update_readme(readme, _hosts(_db(tmp_path)), "v0.10.0")
 
 
@@ -416,7 +592,7 @@ def test_version_already_on_the_ladder_fails(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("stride", [1, 3, 4, 8])
 def test_stride_other_than_the_readmes_stride_2_is_refused(tmp_path: Path, stride: int) -> None:
-    # The README's footnote describes the stride-2 index; stride 4 would still star rows.
+    # The README's prose describes the stride-2 index; stride 4 would still star rows.
     with pytest.raises(ValueError, match=f"stride {stride} is not the stride-2 index"):
         _hosts(_db(tmp_path), stride=stride)
 
@@ -463,25 +639,22 @@ def test_arena_whose_recorded_index_disagrees_is_refused(
 def test_arena_missing_a_fast_wall_the_readme_has_fails(tmp_path: Path) -> None:
     # The README has v0.8.0's --fast wall; an arena without v080-fast must not drop it.
     readme = _README.replace(
-        "> | bwa | 1.00 | 1.00x | — | 1.00x | — |",
-        "> | v0.8.0 | 1.00 / 1.00 | 1.00x / 1.00x | — | 1.00x / 1.00x | — |",
+        _OLD_M8G,
+        "| v0.8.0 | 1.00 / 1.00 | 1.00x / 1.00x | — | 1.00x / 1.00x | — |",
     )
     rows = [r for r in _ROWS if r[1] != "v080-fast"]
     with pytest.raises(ValueError, match=r"m8g: the README has --fast walls for \['v0.8.0'\]"):
         update_readme(readme, _hosts(_db(tmp_path, rows)), "v0.10.0")
 
 
-@pytest.mark.parametrize("host", ["Graviton4", "AMD"])
+@pytest.mark.parametrize("old", [_OLD_M8G, _OLD_M8A])
 @pytest.mark.parametrize("fast_first", [True, False])
 def test_duplicate_release_rows_fail_without_writing(
-    tmp_path: Path, host: str, fast_first: bool
+    tmp_path: Path, old: str, fast_first: bool
 ) -> None:
-    stock = "> | v0.8.0 | 1.00 | 1.00x | 1.00x | 1.00x | — |"
-    fast = "> | **v0.8.0**\\* | 1.00 / 1.00 | 1.00x | 1.00x | 1.00x | — |"
-    before, after = _README.split(f"> **{host}", 1)
-    bwa = next(line for line in after.splitlines() if line.startswith("> | bwa |"))
-    after = after.replace(bwa, "\n".join([fast, stock] if fast_first else [stock, fast]), 1)
-    original = before + f"> **{host}" + after
+    stock = "| v0.8.0 | 1.00 | 1.00x | 1.00x | 1.00x | — |"
+    fast = "| **v0.8.0**\\* | 1.00 / 1.00 | 1.00x | 1.00x | 1.00x | — |"
+    original = _README.replace(old, "\n".join([fast, stock] if fast_first else [stock, fast]))
     readme = tmp_path / "README.md"
     readme.write_text(original, encoding="utf-8")
     rows = [r for r in _ROWS if r[1] != "v080-fast"]
@@ -490,14 +663,12 @@ def test_duplicate_release_rows_fail_without_writing(
     assert readme.read_text(encoding="utf-8") == original
 
 
-@pytest.mark.parametrize("host", ["Graviton4", "AMD"])
+@pytest.mark.parametrize("old", [_OLD_M8G, _OLD_M8A])
 @pytest.mark.parametrize(
     "name", ["[v0.7.0](https://example.com/release)", "unknown", "v0.7.0-extra"]
 )
-def test_unreadable_release_row_fails_without_writing(tmp_path: Path, host: str, name: str) -> None:
-    before, after = _README.split(f"> **{host}", 1)
-    after = after.replace("> | bwa |", f"> | {name} |", 1)
-    original = before + f"> **{host}" + after
+def test_unreadable_release_row_fails_without_writing(tmp_path: Path, old: str, name: str) -> None:
+    original = _README.replace(old, old.replace("`bwa`", name))
     readme = tmp_path / "README.md"
     readme.write_text(original, encoding="utf-8")
     out = tmp_path / "preview.md"
@@ -511,95 +682,38 @@ def test_unreadable_release_row_fails_without_writing(tmp_path: Path, host: str,
 def test_release_the_readme_shows_without_fast_may_stay_without_it(tmp_path: Path) -> None:
     # v0.2.1 never had --fast, so its stock-only README row is not a dropped measurement.
     readme = _README.replace(
-        "> | bwa | 1.00 | 1.00x | — | 1.00x | — |",
-        "> | v0.2.1 | 1.00 | 1.00x | — | 1.00x | — |",
+        _OLD_M8G,
+        "| v0.2.1 | 1.00 | 1.00x | — | 1.00x | — |",
     )
     text = update_readme(readme, _hosts(_db(tmp_path)), "v0.10.0")
-    assert "> | v0.2.1 | 200.00 |" in text
+    assert "| v0.2.1 | 200.00 |" in text
 
 
 @pytest.mark.parametrize(
-    "header",
+    ("old", "new", "message"),
     [
-        "| arch | wall_s | vs minibwa | vs bwa-mem2 | vs bwa |",  # swapped comparators
-        "| arch | wall_s | vs bwa | vs minibwa |",  # a comparator column dropped
+        # Wall time moved: positional parsing would miss a --fast wall and then delete it.
+        (
+            _HEADER,
+            "| release | vs `bwa` | wall time (s) | vs `bwa-mem2` | vs `minibwa` | vs previous"
+            " release |",
+            "header must be",
+        ),
+        (f"{_HEADER}\n", "", "header must be"),
+        (_SEPARATOR, "|---|---:|---:|", "malformed separator"),
+        # A blank line splits the table, so the rows after it no longer render in it.
+        (_OLD_M8G, f"\n{_OLD_M8G}", "malformed row"),
+        (_OLD_M8G, "| v0.8.0", "malformed row"),
+        (_OLD_M8G, f"> {_OLD_M8G}", "malformed row"),
+        (_OLD_M8G, f"{_OLD_M8G}\nstray text", "malformed row"),
     ],
 )
-def test_headline_header_that_differs_fails(tmp_path: Path, header: str) -> None:
-    readme = _README.replace("| arch | wall_s | vs bwa | vs bwa-mem2 | vs minibwa |", header)
-    with pytest.raises(ValueError, match="headline table header"):
-        update_readme(readme, _hosts(_db(tmp_path)), "v0.10.0")
-
-
-@pytest.mark.parametrize(
-    "separator",
-    [
-        "",  # deleted: the rows would sit directly under the header, not render as a table
-        "|---|---:|---:|---:|",  # one column short of the header
-        "| --- | wall_s |",  # not a separator at all
-    ],
-)
-def test_headline_separator_that_is_missing_or_malformed_fails(
-    tmp_path: Path, separator: str
+def test_history_table_that_cannot_be_read_fails(
+    tmp_path: Path, old: str, new: str, message: str
 ) -> None:
-    old = "|---|---:|---:|---:|---:|\n"
-    assert _README.count(old) == 1
-    readme = _README.replace(old, f"{separator}\n" if separator else "")
-    with pytest.raises(ValueError, match="headline table separator"):
-        update_readme(readme, _hosts(_db(tmp_path)), "v0.10.0")
-
-
-def test_headline_row_outside_the_headline_table_fails(tmp_path: Path) -> None:
-    # An `| x86 |` row elsewhere in the README is not the headline row.
-    readme = _README.replace("| x86 | 1.00 / 1.00 |", "| amd | 1.00 / 1.00 |") + (
-        "\n| x86 | unrelated |\n"
-    )
-    with pytest.raises(ValueError, match=r"'\| x86 \|' found 0 times"):
-        update_readme(readme, _hosts(_db(tmp_path)), "v0.10.0")
-
-
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        # A blank blockquote line splits the m8g table: its old rows would be left behind.
-        (
-            "> |---|---:|---:|---:|---:|---:|\n> | bwa | 1.00 | 1.00x | — |",
-            ">\n> |---|---:|---:|---:|---:|---:|\n> | bwa | 1.00 | 1.00x | — |",
-        ),
-        # A plain blank line inside the m8a table.
-        (
-            "> |---|---:|---:|---:|---:|---:|\n> | bwa | 1.00 | 1.00x | 1.00x |",
-            "> |---|---:|---:|---:|---:|---:|\n\n> | bwa | 1.00 | 1.00x | 1.00x |",
-        ),
-    ],
-)
-def test_host_table_split_by_a_blank_line_fails(tmp_path: Path, old: str, new: str) -> None:
-    assert _README.count(old) == 1
-    with pytest.raises(ValueError, match="split|separator"):
-        update_readme(_README.replace(old, new), _hosts(_db(tmp_path)), "v0.10.0")
-
-
-def test_host_table_header_that_differs_fails(tmp_path: Path) -> None:
-    # wall_s moved after vs bwa-mem2: positional parsing would read an em-dash as the wall,
-    # so a README --fast wall the arena lacks would go undetected and be deleted.
-    header = "> | release | wall_s | vs bwa | vs bwa-mem2 | vs minibwa | vs prev |"
-    readme = _README.replace(
-        header, "> | release | vs bwa | vs bwa-mem2 | wall_s | vs minibwa | vs prev |", 1
-    )
-    with pytest.raises(ValueError, match="release table header must be"):
-        update_readme(readme, _hosts(_db(tmp_path)), "v0.10.0")
-
-
-def test_truncated_release_row_fails_as_drift(tmp_path: Path) -> None:
-    readme = _README.replace("> | bwa | 1.00 | 1.00x | — | 1.00x | — |", "> | v0.8.0", 1)
-    with pytest.raises(ValueError, match="no wall_s cell"):
-        update_readme(readme, _hosts(_db(tmp_path)), "v0.10.0")
-
-
-def test_rerun_for_the_same_version_checks_the_prose_markers(tmp_path: Path) -> None:
-    readme = _README.replace("5 rounds for v0.13.0 through v0.9.0,", "five rounds,")
-    with pytest.raises(ValueError, match="prose marker"):
-        update_readme(readme, _hosts(_db(tmp_path), version="v0.9.0"), "v0.9.0")
+    assert old in _README
+    with pytest.raises(ValueError, match=message):
+        update_readme(_README.replace(old, new, 1), _hosts(_db(tmp_path)), "v0.10.0")
 
 
 def test_bless_plan_names_the_commands_real_flags() -> None:
@@ -611,14 +725,10 @@ def test_bless_plan_names_the_commands_real_flags() -> None:
     assert flags <= params
 
 
-@pytest.mark.parametrize("arch", ["m8g", "m8a"])
+@pytest.mark.parametrize("old", [_OLD_M8G, _OLD_M8A])
 @pytest.mark.parametrize("wall", ["1.00/1.00", "1.00 /1.00", "1.00/ 1.00"])
-def test_compact_fast_wall_is_not_dropped(tmp_path: Path, arch: str, wall: str) -> None:
-    heading = "Graviton4" if arch == "m8g" else "AMD"
-    before, after = _README.split(f"> **{heading}", 1)
-    original = (
-        before + f"> **{heading}" + after.replace("> | bwa | 1.00 |", f"> | v0.8.0 | {wall} |", 1)
-    )
+def test_compact_fast_wall_is_not_dropped(tmp_path: Path, old: str, wall: str) -> None:
+    original = _README.replace(old, old.replace("`bwa` | 1.00", f"v0.8.0 | {wall}"))
     readme = tmp_path / "README.md"
     readme.write_text(original, encoding="utf-8")
     rows = [r for r in _ROWS if r[1] != "v080-fast"]
@@ -638,28 +748,6 @@ def test_stale_round_cannot_replace_missing_round(tmp_path: Path, label: str) ->
 def test_wrong_non_dense_index_family_is_rejected(tmp_path: Path, label: str) -> None:
     with pytest.raises(ValueError, match="index family"):
         _hosts(_db(tmp_path, blocks={label: "wrong-family"}))
-
-
-@pytest.mark.parametrize("host", ["Graviton4", "AMD"])
-@pytest.mark.parametrize("prefix", [">  |", ">\t|"])
-def test_noncanonical_final_row_prefix_fails_without_writing(
-    tmp_path: Path, host: str, prefix: str
-) -> None:
-    original = update_readme(_README, _hosts(_db(tmp_path)), "v0.10.0")
-    before, after = original.split(f"> **{host}", 1)
-    after = after.replace("> | **v0.10.0**", f"{prefix} **v0.10.0**", 1)
-    original = before + f"> **{host}" + after
-    readme = tmp_path / "README.md"
-    readme.write_text(original, encoding="utf-8")
-    with pytest.raises(ValueError, match="table row prefix"):
-        _generate(tmp_path / "benchmark.db", readme)
-    assert readme.read_text(encoding="utf-8") == original
-
-
-def test_unrelated_later_table_is_preserved(tmp_path: Path) -> None:
-    suffix = "\n## Another section\n\n> | key | value |\n> |---|---|\n> | a | b |\n"
-    text = update_readme(_README + suffix, _hosts(_db(tmp_path)), "v0.10.0")
-    assert text.endswith(suffix)
 
 
 def test_cli_requires_explicit_arena_stride(
@@ -685,29 +773,22 @@ def test_cli_requires_explicit_arena_stride(
     assert readme.read_text(encoding="utf-8") == _README
 
 
+def test_cli_writes_the_readme_with_the_configured_rounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bench, "DB_PATH", _db(tmp_path))
+    readme = tmp_path / "README.md"
+    readme.write_text(_README, encoding="utf-8")
+    flags = ["--fg-labs-sha", SHA, "--version", "v0.10.0", "--arena-sa-stride", "2"]
+    main(["bench", "readme-tables", *flags, "--readme", str(readme)])
+    assert "Measured with v0.10.0 on" in readme.read_text(encoding="utf-8")
+
+
 def test_fast_predecessor_chain_skips_stock_only_release(tmp_path: Path) -> None:
     rows = [r for r in _ROWS if r[1] != "v080-fast"]
     rows = [(*r[:3], 10.0, r[4]) if r[1] == "fg-labs-fast" else r for r in rows]
     table = render_host_table(_hosts(_db(tmp_path, rows))["m8a"])
     # v130: stock 64/50=1.280; fast skips stock-only v080, so 40/25=1.600.
-    assert table[-2].endswith("| 1.280x / 1.600x |")
+    assert table[3].endswith("| 1.280x / 1.600x † |")
     # Candidate: stock 50/40=1.250; fast 25/10=2.500.
-    assert table[-1].endswith("| **1.250x / 2.500x** |")
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        "  | arch | wall_s | vs bwa | vs bwa-mem2 | vs minibwa |\n"
-        "  |---|---:|---:|---:|---:|\n  | x86 | 1 | 1 | 1 | 1 |\n",
-        "  | x86 | 1 | 1 | 1 | 1 |\n",
-        "|x86| 1 | 1 | 1 | 1 |\n",
-    ],
-)
-def test_alternate_headline_duplicates_are_rejected(tmp_path: Path, extra: str) -> None:
-    readme = _README
-    marker = "\n\\* v0.9.0, like"
-    assert readme.count(marker) == 1
-    readme = readme.replace(marker, extra + marker)
-    with pytest.raises(ValueError, match="headline.*(header|row)"):
-        update_readme(readme, _hosts(_db(tmp_path)), "v0.10.0")
+    assert table[2].endswith("| **1.250x / 2.500x** |")

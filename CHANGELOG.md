@@ -78,6 +78,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`bench readme-tables` writes marked blocks of bwa-mem3's README.** It now needs
+  the README's `<!-- FG-PERF-<NAME>:start -->` and `:end` markers and replaces only
+  what is between them: two rounded speed claims, the current-release table, a trend
+  sentence and the release-history tables, newest release first. It refuses to write a
+  sentence the numbers do not support, such as a speedup under 2x.
+
 - **Each arena queue can run five hosts at once, up from one**, so arena and
   serialization work split over several jobs runs side by side. Needs `cdk deploy`.
 

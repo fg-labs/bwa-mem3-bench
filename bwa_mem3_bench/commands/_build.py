@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from bwa_mem3_bench import REPO_ROOT
+from bwa_mem3_bench import REPO_ROOT, _build_arg_default
 from bwa_mem3_bench import minibwa_sha as _pinned_minibwa_sha
 from bwa_mem3_bench.base_image import base_image_tag, base_image_uri, base_pins
 from bwa_mem3_bench.commands._run import run_cmd
@@ -634,7 +634,7 @@ def build(  # noqa: PLR0913
         "--build-arg",
         "SAMTOOLS_VERSION=1.23.1",
         "--build-arg",
-        "BWA_VERSION=0.7.19",
+        f"BWA_VERSION={_build_arg_default('BWA_VERSION')}",
         "--build-arg",
         "BWAMETH_VERSION=0.2.7",
         "--build-arg",
